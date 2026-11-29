@@ -335,6 +335,8 @@ export default function Maintenance({ groups, configurations, screens, onChanged
             ? `${s.id} · une fenêtre s’ouvre sur la TV : choisir « Activer » avec la télécommande`
             : command === 'home_setup'
               ? `${s.id} · une fenêtre s’ouvre sur la TV : choisir SYNK comme application d’accueil`
+              : command === 'home_release'
+                ? `${s.id} · la TV retrouve son accueil d’origine ; la diffusion continue, mais SYNK ne démarrera plus tout seul`
           : `${s.id} · exécuté sous 1 min si l’écran est en ligne (5 min en veille)`,
       confirmLabel: 'Envoyer',
       danger: command === 'clear_cache' || command === 'unpair',
@@ -876,6 +878,19 @@ export default function Maintenance({ groups, configurations, screens, onChanged
                 </span>
                 <Button size="sm" variant="soft" disabled={pending} onClick={() => sendCommand(s, 'home_setup')}>
                   Proposer
+                </Button>
+              </div>
+            )}
+            {/* Lecteur 1.13+ : rendre l'écran d'accueil à la TV, à distance (personne n'est enfermé) */}
+            {supports(s, 'homeRelease') && healthOf(s)?.home === true && (
+              <div className="col-span-2 flex items-center gap-3 rounded-2xl border border-line bg-white p-3">
+                <House className="h-5 w-5 flex-shrink-0 text-brand" />
+                <span className="min-w-0 flex-1">
+                  <span className="block text-sm font-bold text-ink">Écran d’accueil</span>
+                  <span className="block text-xs font-semibold text-emerald-700">La TV démarre sur SYNK</span>
+                </span>
+                <Button size="sm" variant="secondary" disabled={pending} onClick={() => sendCommand(s, 'home_release')}>
+                  Rendre
                 </Button>
               </div>
             )}

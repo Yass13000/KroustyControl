@@ -16,10 +16,10 @@ export const screenVersionCode = (s: Pick<AppScreen, 'player_version'>) => {
 /** Lecteur web (écrans Samsung pro, navigateurs) : player_version « Web 1.0 ». */
 export const isWebPlayer = (s: Pick<AppScreen, 'player_version'>) => /^web/i.test(s.player_version || '');
 
-export type PlayerFeature = 'images' | 'identify' | 'rotation' | 'unpair' | 'health' | 'power' | 'home' | 'apk';
+export type PlayerFeature = 'images' | 'identify' | 'rotation' | 'unpair' | 'health' | 'power' | 'home' | 'homeRelease' | 'apk';
 
 /** Version minimale du lecteur Android pour chaque fonction ; le lecteur web a sa propre liste. */
-const ANDROID_MIN: Record<PlayerFeature, number> = { unpair: 5, identify: 6, rotation: 6, images: 7, power: 8, health: 10, home: 14, apk: 0 };
+const ANDROID_MIN: Record<PlayerFeature, number> = { unpair: 5, identify: 6, rotation: 6, images: 7, power: 8, health: 10, home: 14, homeRelease: 15, apk: 0 };
 const WEB_FEATURES: PlayerFeature[] = ['images', 'identify', 'rotation', 'unpair', 'health'];
 
 /** Ce lecteur sait-il faire cela ? (les commandes inconnues sont simplement ignorées par la TV) */
