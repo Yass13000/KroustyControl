@@ -24,8 +24,8 @@ import { sbClient } from '../lib/supabase';
 import Schedules from './Schedules';
 import { albumsForGroups } from '../lib/library';
 import { FORMAT_SHORT, resolveFormat, usageFormats } from '../lib/videoFormat';
-import { errorMessage, mustAll, useLibrary } from '../lib/data';
-import { FORMATS, fileNameFromUrl, isImageUrl, isOnline, isSeparateWall, parseFormat, parsePlaylist, playlistHasImages, transformStorageUrl } from '../lib/media';
+import { errorMessage, mustAll, useLibrary, useVideoAnalyses } from '../lib/data';
+import { FORMATS, IMAGE_SECONDS, fileNameFromUrl, isImageUrl, isOnline, isSeparateWall, parseFormat, parsePlaylist, playlistHasImages, transformStorageUrl } from '../lib/media';
 import { supports, supportsImages } from '../lib/playerRelease';
 import type { AppScreen, Configuration, Group, GroupMode } from '../lib/types';
 import { Badge, Button, EmptyState, IconButton, Input, Modal, PageTitle, Segmented, Spinner, StatusDot, Switch, cn, useFeedback } from './ui';
@@ -303,12 +303,24 @@ export default function Broadcast({
       toast(`Images : lecteur 1.6 requis sur ${blocked.length > 2 ? `${blocked.length} écrans` : blocked.join(', ')}`, 'error');
       return;
     }
-    // « Séparé » : les écrans autres que le premier doivent avoir le lecteur 1.14 (sinon ils restent figés).
+    // « Séparé » : avant la 1.14, un écran hors de la place 1 resterait figé → bloqué.
+    // Avant la 1.15, il joue mais sans se caler sur les autres → on prévient et on demande.
     if (activeEdits.video && selectedCount === 1 && modeOf(targetConfigIds[0]) === 'per-screen') {
-      const old = screens.filter(s => s.configuration_id === targetConfigIds[0] && !(s.pos_x === 0 && s.pos_y === 0) && !supports(s, 'separate'));
-      if (old.length > 0) {
-        toast(`Séparé : lecteur 1.14 requis sur ${old.length > 2 ? `${old.length} écrans` : old.map(s => s.id).join(', ')} (Suivi → Lecteurs)`, 'error');
+      const wall = screens.filter(s => s.configuration_id === targetConfigIds[0]);
+      const names = (list: AppScreen[]) => (list.length > 2 ? `${list.length} écrans` : list.map(s => s.id).join(', '));
+      const frozen = wall.filter(s => !(s.pos_x === 0 && s.pos_y === 0) && !supports(s, 'separate'));
+      if (frozen.length > 0) {
+        toast(`Séparé : lecteur 1.15 requis sur ${names(frozen)} (Suivi → Lecteurs)`, 'error');
         return;
+      }
+      const unsynced = wall.filter(s => !supports(s, 'separateSync'));
+      if (unsynced.length > 0) {
+        const ok = await confirm({
+          title: 'Écrans pas synchronisés',
+          message: `${names(unsynced)} : lecteur 1.15 requis pour démarrer et boucler ensemble. Sans mise à jour, chaque écran joue à son rythme.`,
+          confirmLabel: 'Valider quand même',
+        });
+        if (!ok) return;
       }
     }
     // Playlist vide = écran noir : on demande confirmation au lieu de le découvrir au restaurant.
@@ -421,6 +433,42 @@ export default function Broadcast({
       setIsSaving(false);
     }
   };
+
+  /* ------------------------------ Séparé : mêmes durées ? ------------------------------ */
+
+  // Mur « Séparé » ouvert : durée de chaque média (en-tête des vidéos, mise en cache ; image = 20 s).
+  const separateConfig = selectedCount === 1 && modeOf(targetConfigIds[0]) === 'per-screen' ? targetConfigIds[0] : null;
+  const separateScreens = separateConfig ? screens.filter(s => s.configuration_id === separateConfig) : [];
+  const separateUrls = separateScreens.flatMap(s => parsePlaylist(attributionInputs[screenVideoKeyOf(s.id)]).map(transformStorageUrl));
+  const durations = useVideoAnalyses(separateUrls.filter(u => !isImageUrl(u)));
+  const durationOf = (url: string): number | undefined => {
+    const direct = transformStorageUrl(url);
+    if (isImageUrl(direct)) return IMAGE_SECONDS;
+    const a = durations.results[direct];
+    return a?.ok ? a.duration : undefined;
+  };
+  const fmtSec = (sec: number) => (sec >= 60 ? `${Math.floor(sec / 60)} min ${String(Math.round(sec % 60)).padStart(2, '0')}` : `${Math.round(sec)} s`);
+  /**
+   * Les écrans d'un mur « Séparé » se calent média par média : même nombre de médias,
+   * et même durée à chaque rang (à 1 s près). Sinon chacun boucle à son rythme.
+   */
+  const separateWarning = (() => {
+    const lists = separateScreens.map(s => ({ id: s.id, urls: parsePlaylist(attributionInputs[screenVideoKeyOf(s.id)]) })).filter(l => l.urls.length > 0);
+    if (lists.length < 2) return null;
+    if (new Set(lists.map(l => l.urls.length)).size > 1) {
+      return `Pas le même nombre de médias (${lists.map(l => `${l.id} : ${l.urls.length}`).join(', ')}) : les écrans ne pourront pas démarrer et finir ensemble.`;
+    }
+    for (let i = 0; i < lists[0].urls.length; i++) {
+      const known = lists.map(l => ({ id: l.id, d: durationOf(l.urls[i]) })).filter((x): x is { id: string; d: number } => x.d !== undefined);
+      if (known.length < 2) continue;
+      const min = Math.min(...known.map(x => x.d));
+      const max = Math.max(...known.map(x => x.d));
+      if (max - min > 1) {
+        return `Durées différentes${lists[0].urls.length > 1 ? ` (média ${i + 1})` : ''} : ${known.map(x => `${x.id} ${fmtSec(x.d)}`).join(', ')}. Chaque écran bouclera à son rythme, sans finir en même temps.`;
+      }
+    }
+    return null;
+  })();
 
   /* ------------------------------ Rendus ------------------------------ */
 
@@ -636,8 +684,11 @@ export default function Broadcast({
             <p className="-mt-1 px-1 text-xs text-muted">
               {mode === 'global'
                 ? 'Une seule playlist étalée sur tout le mur, écrans synchronisés.'
-                : 'Chaque écran affiche sa propre playlist, en entier, sans synchronisation.'}
+                : 'Chaque écran affiche sa propre playlist, en entier. Les écrans démarrent et bouclent ensemble si leurs médias ont la même durée.'}
             </p>
+            {mode === 'per-screen' && separateWarning && (
+              <p className="rounded-xl bg-amber-50 px-3 py-2.5 text-xs font-semibold text-amber-800">{separateWarning}</p>
+            )}
             {mode === 'global' ? (
               renderPlaylist(globalVideoKeyOf(config.id), '')
             ) : perScreen.length > 0 ? (
