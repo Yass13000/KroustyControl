@@ -1,6 +1,6 @@
 // Moteur de diagnostic du parc : analyse les données et liste les problèmes, classés par gravité.
 import { healthLights, healthOf, networkLight, stabilityLight } from './health';
-import { isWebPlayer } from './playerRelease';
+import { isWebPlayer, screenVersionCode } from './playerRelease';
 import { IMAGE_SECONDS, ONLINE_THRESHOLD_MS, isGoogleDrive, isImageUrl, isOnline, parseFormat, parsePlaylist, timeAgo, transformStorageUrl } from './media';
 import type { AppScreen, Configuration, Group, ScreenEvent, VideoFile } from './types';
 import { assess, wallTarget, type VideoAnalysis } from './videoAnalysis';
@@ -75,6 +75,80 @@ export const isOpenAt = (group: Group | undefined, date = new Date()) => {
 
 export const hhmm = (t: string | null | undefined) => (t ? t.slice(0, 5) : '—');
 
+/**
+ * Temps (ms) d'un intervalle passé pendant les horaires d'ouverture du restaurant (heure locale).
+ * Une TV éteinte la nuit, restaurant fermé, n'est pas une panne : seul ce temps-là compte.
+ */
+export function openOverlapMs(group: Group | undefined, start: number, end: number) {
+  if (!(end > start)) return 0;
+  const open = toMinutes(group?.open_time);
+  const close = toMinutes(group?.close_time);
+  if (open === null || close === null) return end - start;
+  let total = 0;
+  const day = new Date(start);
+  day.setHours(0, 0, 0, 0);
+  day.setDate(day.getDate() - 1); // ouverture de la veille qui passe minuit
+  while (day.getTime() < end) {
+    const from = new Date(day);
+    from.setHours(0, open, 0, 0);
+    const to = new Date(day);
+    to.setHours(0, close, 0, 0);
+    if (close <= open) to.setDate(to.getDate() + 1);
+    total += Math.max(0, Math.min(end, to.getTime()) - Math.max(start, from.getTime()));
+    day.setDate(day.getDate() + 1);
+  }
+  return total;
+}
+
+/** Une coupure de moins de 2 min pendant l'ouverture ne compte pas (redémarrage, mise à jour). */
+const MIN_OUTAGE_MS = 2 * 60_000;
+
+/** Coupure entièrement hors des horaires : TV éteinte la nuit, pas une panne. */
+export const isNightOutage = (e: ScreenEvent, group: Group | undefined) =>
+  e.kind === 'outage' && !!e.started_at && openOverlapMs(group, new Date(e.started_at).getTime(), new Date(e.created_at).getTime()) < MIN_OUTAGE_MS;
+
+/** Erreur du lecteur en clair (le lecteur remonte le message technique d'ExoPlayer). */
+export function friendlyError(raw: string | null | undefined) {
+  const msg = (raw || '').trim();
+  if (!msg) return '';
+  if (/DECOD|MediaCodec|RENDERER/i.test(msg)) return 'La TV n’arrive pas à décoder la vidéo (souvent trop lourde pour elle)';
+  if (/ERROR_CODE_IO|HTTP|network|Unable to connect|timeout|UnknownHost/i.test(msg)) return 'Média impossible à télécharger';
+  if (/PARSING|MALFORMED|UNSUPPORTED|CONTAINER|BEHIND_LIVE/i.test(msg)) return 'Fichier illisible ou abîmé';
+  if (/out ?of ?memory|OOM/i.test(msg)) return 'Mémoire de la TV saturée';
+  return msg.length > 110 ? `${msg.slice(0, 110)}…` : msg;
+}
+
+/** Que faire, en une phrase, pour chaque type de problème. */
+export const ADVICE: Record<IssueKind, string> = {
+  offline_open: 'Vérifier que la TV est allumée et branchée, et que le Wi-Fi du restaurant fonctionne.',
+  offline_closed: 'Normal si la TV est éteinte la nuit. Sinon, vérifier à l’ouverture.',
+  never_seen: 'Allumer la TV et ouvrir SYNK.',
+  out_of_grid: 'Agrandir le format du mur, ou retirer l’écran.',
+  duplicate_position: 'Ouvrir le mur et déplacer l’un des deux écrans.',
+  format_mismatch: 'Toucher « Synchroniser ».',
+  group_mismatch: 'Toucher « Réaligner ».',
+  no_video: 'Choisir une playlist dans Diffuser : sans média, l’écran reste noir.',
+  media_broken: 'Le lien ne répond plus : remplacer ce média dans Diffuser.',
+  media_drive: 'Préférer un envoi direct depuis Médias (plus fiable que Google Drive).',
+  audio_on_slave: 'Toucher « Couper » : seul l’écran principal doit jouer le son.',
+  player_error: 'Redémarrer le lecteur. Si l’erreur revient, alléger le média (Médias → contrôle qualité).',
+  outdated_version: 'Mettre à jour depuis l’onglet Lecteurs (les anciens lecteurs : par clé USB).',
+  empty_slots: 'Connecter une TV à la place vide, ou réduire le format du mur.',
+  new_device: 'L’ajouter à un mur depuis Écrans.',
+  stale_device: 'Supprimer l’appareil s’il n’est plus utilisé.',
+  empty_restaurant: 'Connecter une TV à ce restaurant, ou le supprimer.',
+  unstable: 'Rapprocher la box, passer en Wi-Fi 5 GHz ou brancher un câble réseau.',
+  command_pending: 'La TV ne l’a pas reçue : vérifier qu’elle est en ligne, ou annuler la commande.',
+  heavy_media: 'Ré-exporter la vidéo plus légère (Médias → contrôle qualité → commande conseillée).',
+  schedule_mismatch: 'Toucher « Appliquer » pour donner aux écrans les horaires du restaurant.',
+  sleep_while_open: 'Vérifier les horaires du restaurant et de l’écran.',
+  awake_while_closed: 'Rien à faire : l’écran passera en veille au prochain contrôle.',
+  scheduler_down: 'La programmation ne tourne plus : vérifier la tâche pg_cron dans Supabase.',
+  weak_network: 'Rapprocher la box, passer en Wi-Fi 5 GHz ou brancher un câble réseau.',
+  device_health: 'Vider le cache de la TV, ou l’aérer si elle chauffe.',
+  wall_sync: 'Les écrans du mur doivent être sur le même réseau (même box, même Wi-Fi).',
+};
+
 /* ------------------------------ Analyse ------------------------------ */
 
 interface Input {
@@ -93,7 +167,10 @@ export function diagnose({ screens, configurations, groups, videos, media, now, 
   const issues: Issue[] = [];
   const configById = new Map(configurations.map(c => [c.id, c]));
   const groupById = new Map(groups.map(g => [g.id, g]));
-  const maxVersion = Math.max(0, ...screens.map(s => s.latest_version_code || 0));
+  // Dernière version installée sur le parc (lecteurs Android).
+  const android = screens.filter(s => !isWebPlayer(s));
+  const maxVersion = Math.max(0, ...android.map(s => screenVersionCode(s) ?? 0));
+  const maxName = android.find(s => screenVersionCode(s) === maxVersion)?.player_version?.replace(/\s*\(\d+\)/, '') || `v${maxVersion}`;
   const date = new Date(now);
   const add = (i: Omit<Issue, 'id'>) => issues.push({ ...i, id: `${i.kind}:${i.screenId || i.configId || i.groupId}:${issues.length}` });
 
@@ -216,19 +293,26 @@ export function diagnose({ screens, configurations, groups, videos, media, now, 
     }
 
     // --- Lecteur ---
-    if (s.last_error && s.last_error.trim()) {
+    if (s.last_error && s.last_error.trim() && !isStaleError(s, now)) {
       add({
         kind: 'player_error',
         severity: 'warning',
         screenId: s.id,
-        title: 'Erreur du lecteur',
-        detail: `${s.last_error.trim().slice(0, 140)}${s.last_error_at ? ` · ${timeAgo(s.last_error_at, now)}` : ''}`,
+        title: 'Erreur de lecture',
+        detail: `${friendlyError(s.last_error)}${s.last_error_at ? ` · ${timeAgo(s.last_error_at, now)}` : ''}`,
         fixable: true,
       });
     }
-    const outages24h = events.filter(e => e.screen_id === s.id && e.kind === 'outage' && now - new Date(e.created_at).getTime() < 24 * 3600 * 1000).length;
+    // Coupures pendant l'ouverture seulement : les nuits (TV éteinte, restaurant fermé) ne comptent pas.
+    const outages24h = events.filter(
+      e =>
+        e.screen_id === s.id &&
+        e.kind === 'outage' &&
+        now - new Date(e.created_at).getTime() < 24 * 3600 * 1000 &&
+        (!e.started_at || openOverlapMs(group, new Date(e.started_at).getTime(), new Date(e.created_at).getTime()) >= MIN_OUTAGE_MS),
+    ).length;
     if (outages24h >= 3) {
-      add({ kind: 'unstable', severity: 'warning', screenId: s.id, title: 'Connexion instable', detail: `${outages24h} coupures en 24 h · ${where}` });
+      add({ kind: 'unstable', severity: 'warning', screenId: s.id, title: 'Connexion instable', detail: `${outages24h} coupures pendant l’ouverture (24 h) · ${where}` });
     }
 
     // --- Voyants envoyés par la TV (lecteur 1.8+), seulement si elle est en ligne ---
@@ -277,8 +361,9 @@ export function diagnose({ screens, configurations, groups, videos, media, now, 
         detail: `${commandLabel(s.command)} · envoyée ${timeAgo(s.command_at, now)}${s.player_version ? '' : ' · lecteur à mettre à jour'}`,
       });
     }
-    if (maxVersion > 0 && !isWebPlayer(s) && (s.latest_version_code || 0) < maxVersion) {
-      add({ kind: 'outdated_version', severity: 'info', screenId: s.id, title: 'Lecteur pas à jour', detail: `v${s.latest_version_code || 0} · dernière v${maxVersion}` });
+    if (maxVersion > 0 && !isWebPlayer(s) && (screenVersionCode(s) ?? 0) < maxVersion) {
+      const installed = s.player_version ? s.player_version.replace(/\s*\(\d+\)/, '') : 'ancien lecteur';
+      add({ kind: 'outdated_version', severity: 'info', screenId: s.id, title: 'Lecteur pas à jour', detail: `${installed} · dernière ${maxName}` });
     }
   }
 
@@ -440,23 +525,79 @@ export const formatSpan = (ms: number) => {
   return `${Math.round(h / 24)} j`;
 };
 
-/** Disponibilité d'un écran sur une période (coupures du journal + coupure en cours). */
-export function availability(screen: AppScreen, events: ScreenEvent[], now: number, windowMs = 7 * 24 * 3600 * 1000) {
+/**
+ * Disponibilité d'un écran sur 7 jours, pendant les horaires d'ouverture seulement
+ * (coupures du journal + coupure en cours). Une TV éteinte la nuit reste à 100 %.
+ */
+export function availability(screen: AppScreen, events: ScreenEvent[], now: number, group?: Group, windowMs = 7 * 24 * 3600 * 1000) {
   const from = now - windowMs;
+  const openTotal = openOverlapMs(group, from, now);
   let down = 0;
   let count = 0;
   for (const e of events) {
     if (e.screen_id !== screen.id || e.kind !== 'outage' || !e.started_at) continue;
     const start = Math.max(new Date(e.started_at).getTime(), from);
     const end = new Date(e.created_at).getTime();
-    if (end > from) {
-      down += Math.max(0, end - start);
+    if (end <= from) continue;
+    const lost = openOverlapMs(group, start, end);
+    if (lost >= MIN_OUTAGE_MS) {
+      down += lost;
       count++;
     }
   }
   if (screen.last_ping && !isOnline(screen.last_ping, now)) {
-    down += now - Math.max(new Date(screen.last_ping).getTime(), from);
-    count++;
+    const lost = openOverlapMs(group, Math.max(new Date(screen.last_ping).getTime(), from), now);
+    if (lost >= MIN_OUTAGE_MS) {
+      down += lost;
+      count++;
+    }
   }
-  return { percent: Math.max(0, 100 - (down / windowMs) * 100), downMs: down, outages: count };
+  return { percent: openTotal > 0 ? Math.max(0, 100 - (down / openTotal) * 100) : 100, downMs: down, outages: count };
+}
+
+/** Erreur périmée : la TV a redémarré depuis, ou lit normalement depuis plus de 30 min. */
+export function isStaleError(s: AppScreen, now: number) {
+  const errAt = s.last_error_at ? new Date(s.last_error_at).getTime() : 0;
+  if (!errAt) return false;
+  const bootAt = s.booted_at ? new Date(s.booted_at).getTime() : 0;
+  if (bootAt && errAt < bootAt) return true;
+  const h = isOnline(s.last_ping, now) ? healthOf(s) : null;
+  return h?.play === 'playing' && now - errAt > 30 * 60_000;
+}
+
+/* ------------------------------ Journal en clair ------------------------------ */
+
+/** Événement du journal en clair (le journal stocke des messages techniques). */
+export function eventText(e: ScreenEvent, group?: Group) {
+  const msg = e.message || '';
+  switch (e.kind) {
+    case 'outage': {
+      if (!e.started_at) return 'coupure';
+      const start = new Date(e.started_at).getTime();
+      const end = new Date(e.created_at).getTime();
+      const span = formatSpan(end - start);
+      if (isNightOutage(e, group)) return `éteinte · restaurant fermé (${span})`;
+      // Coupure en partie la nuit : on montre ce qui a vraiment manqué pendant l'ouverture.
+      const lost = openOverlapMs(group, start, end);
+      return lost < end - start - 60_000 ? `hors ligne ${formatSpan(lost)} pendant l’ouverture (${span} en tout)` : `coupure de ${span}`;
+    }
+    case 'boot': {
+      // « 1.6 (7) · IIYAMA LH3260HS-B1AG » → « a démarré · lecteur 1.6 »
+      const version = msg.match(/^(\d+(?:\.\d+)+)/)?.[1];
+      return version ? `a démarré · lecteur ${version}` : 'a démarré';
+    }
+    case 'command': {
+      const [state, cmd] = msg.split(' : ');
+      const label = commandLabel(cmd).toLowerCase();
+      return state === 'Exécutée' ? `${label} · fait` : `${label} · envoyé`;
+    }
+    case 'power':
+      return msg === 'Réveil' ? 'réveil' : 'mise en veille';
+    case 'error':
+      return `erreur · ${friendlyError(msg).toLowerCase()}`;
+    case 'content':
+      return msg ? `contenu · ${msg.toLowerCase()}` : 'contenu modifié';
+    default:
+      return msg.toLowerCase() || e.kind;
+  }
 }

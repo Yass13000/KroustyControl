@@ -1,6 +1,6 @@
 import type { CSSProperties, ReactNode } from 'react';
 import { Activity, AlertTriangle, CalendarClock, ChevronRight, Clapperboard, Film, LayoutGrid, Moon, MonitorPlay, Power, QrCode, Rocket, Send, Stethoscope, Store, Upload, WifiOff, type LucideIcon } from 'lucide-react';
-import { commandLabel } from '../lib/diagnostics';
+import { eventText, isNightOutage } from '../lib/diagnostics';
 import { useLibrary, useScreenEvents } from '../lib/data';
 import { libraryAccess } from '../lib/library';
 import { isImageUrl, isOnline, parseFormat, parsePlaylist, timeAgo } from '../lib/media';
@@ -52,7 +52,13 @@ export default function Dashboard({ displayName, groups, configurations, screens
     .sort((a, b) => (a.group?.name || '').localeCompare(b.group?.name || '', 'fr'));
 
   const myScreenIds = new Set(screens.map(s => s.id));
-  const recent = journal.events.filter(e => myScreenIds.has(e.screen_id)).slice(0, 5);
+  const configById = new Map(configurations.map(c => [c.id, c]));
+  const groupOfScreen = (id: string) => {
+    const c = configById.get(screens.find(s => s.id === id)?.configuration_id || '');
+    return c ? groupById.get(c.group_id) : undefined;
+  };
+  // Les extinctions de nuit (restaurant fermé) ne sont pas de l'activité à surveiller.
+  const recent = journal.events.filter(e => myScreenIds.has(e.screen_id) && !isNightOutage(e, groupOfScreen(e.screen_id))).slice(0, 5);
 
   const date = new Date(now);
   const healthy = offline === 0 && criticalCount === 0;
@@ -185,7 +191,7 @@ export default function Dashboard({ displayName, groups, configurations, screens
                 >
                   <EventIcon e={e} />
                   <span className="min-w-0 flex-1 truncate">
-                    <span className="font-bold text-ink">{e.screen_id}</span> <span className="text-muted">{eventText(e)}</span>
+                    <span className="font-bold text-ink">{e.screen_id}</span> <span className="text-muted">{eventText(e, groupOfScreen(e.screen_id))}</span>
                   </span>
                   <span className="flex-shrink-0 text-xs tabular-nums text-muted">{timeAgo(e.created_at, now)}</span>
                 </button>
@@ -219,34 +225,6 @@ function EventIcon({ e }: { e: ScreenEvent }) {
       <Icon className="h-3.5 w-3.5" />
     </span>
   );
-}
-
-/** Événement en clair (le journal stocke des messages techniques). */
-function eventText(e: ScreenEvent) {
-  const msg = e.message || '';
-  switch (e.kind) {
-    case 'outage': {
-      if (!e.started_at) return 'coupure';
-      const m = Math.max(1, Math.round((new Date(e.created_at).getTime() - new Date(e.started_at).getTime()) / 60000));
-      return `coupure de ${m < 60 ? `${m} min` : `${Math.round(m / 60)} h`}`;
-    }
-    case 'boot': {
-      // « 1.6 (7) · IIYAMA LH3260HS-B1AG » → « a démarré · lecteur 1.6 »
-      const version = msg.match(/^(\d+(?:\.\d+)+)/)?.[1];
-      return version ? `a démarré · lecteur ${version}` : 'a démarré';
-    }
-    case 'command': {
-      const [state, cmd] = msg.split(' : ');
-      const label = commandLabel(cmd).toLowerCase();
-      return state === 'Exécutée' ? `${label} · fait` : `${label} · envoyé`;
-    }
-    case 'power':
-      return msg === 'Réveil' ? 'réveil' : 'mise en veille';
-    case 'error':
-      return `erreur · ${msg.toLowerCase()}`;
-    default:
-      return msg.toLowerCase() || e.kind;
-  }
 }
 
 /** Anneau d'état : en ligne / en veille / hors ligne. */

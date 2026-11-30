@@ -83,7 +83,8 @@ export function controlTiles({
   configurations: Configuration[];
   issues: Issue[];
   now: number;
-  media: { ok: number; total: number; testing: boolean };
+  /** Test de lecture des médias : lisibles, injoignables, lents. */
+  media: { ok: number; broken: number; slow: number; total: number; testing: boolean };
 }): Tile[] {
   const byKinds = (kinds: IssueKind[]) => issues.filter(i => kinds.includes(i.kind));
   const screensOf = (list: Issue[]) => new Set(list.map(i => i.screenId).filter((x): x is string => !!x));
@@ -91,26 +92,28 @@ export function controlTiles({
   const measured = online.map(s => ({ s, h: healthOf(s) })).filter((x): x is { s: AppScreen; h: NonNullable<ReturnType<typeof healthOf>> } => !!x.h);
 
   // 1. En ligne
-  const offline = byKinds(['offline_open', 'offline_closed', 'never_seen']);
+  // Hors ligne restaurant fermé = TV éteinte la nuit : ne colore pas la tuile.
+  const offline = byKinds(['offline_open', 'never_seen']);
   // 2. Réseau
   const net = byKinds(['weak_network', 'unstable']);
   const netIds = screensOf(net);
   // 3. Lecture
-  const playIssues = byKinds(['player_error']);
+  // Écrans qui ne diffusent pas correctement : erreur de lecture ou aucun média.
+  const playIssues = byKinds(['player_error', 'no_video']);
   const playErr = new Set([...screensOf(playIssues), ...measured.filter(x => x.h.play === 'error').map(x => x.s.id)]);
-  const awake = measured.filter(x => x.h.play !== 'sleep');
-  const playing = awake.filter(x => x.h.play === 'playing').length;
+  const assigned = online.filter(s => s.configuration_id && s.power_state !== 'sleep');
+  const playingOk = assigned.filter(s => !playErr.has(s.id)).length;
   // 4. Murs
   const walls = configurations.filter(c => screens.filter(s => s.configuration_id === c.id).length > 1);
   const wallIssues = byKinds(['wall_sync', 'duplicate_position', 'out_of_grid', 'format_mismatch']);
   const badWalls = new Set(wallIssues.map(i => i.configId ?? screens.find(s => s.id === i.screenId)?.configuration_id).filter(Boolean));
   // 5. Médias
-  const mediaIssues = byKinds(['media_broken', 'media_drive', 'heavy_media', 'no_video']);
+  const mediaIssues = byKinds(['media_broken', 'heavy_media']);
   // 6. Lecteurs
   // Lecteurs web : toujours à jour (ce sont des pages web) ; seuls les lecteurs Android se mettent à jour.
   const android = screens.filter(s => !isWebPlayer(s));
   const latest = Math.max(0, ...android.map(s => screenVersionCode(s) ?? 0));
-  const upToDate = screens.length - android.filter(s => (screenVersionCode(s) ?? 0) < latest).length;
+  const upToDate = android.filter(s => (screenVersionCode(s) ?? 0) >= latest).length;
   // 7. Veille
   const sleepIssues = byKinds(['sleep_while_open', 'awake_while_closed', 'scheduler_down']);
   const eligible = screens.filter(s => supports(s, 'power'));
@@ -126,7 +129,7 @@ export function controlTiles({
       icon: Monitor,
       value: `${online.length}/${screens.length}`,
       tone: offline.length ? sevTone(worstSeverity(offline)) : 'ok',
-      match: s => !isOnline(s.last_ping, now),
+      match: s => !isOnline(s.last_ping, now) && !!s.configuration_id,
     },
     {
       key: 'network',
@@ -138,12 +141,12 @@ export function controlTiles({
     },
     {
       key: 'playback',
-      label: playErr.size ? (playErr.size > 1 ? 'Erreurs' : 'Erreur') : 'Lecture',
+      // Écrans allumés qui diffusent sans erreur, sur les écrans allumés.
+      label: 'Diffusion',
       icon: Play,
-      // Erreurs : on affiche leur nombre (« 3/3 » en rouge serait contradictoire).
-      value: playErr.size ? `${playErr.size}` : awake.length ? `${playing}/${awake.length}` : '—',
-      tone: playErr.size ? 'bad' : awake.length ? (playing < awake.length ? 'warn' : 'ok') : 'off',
-      match: s => playErr.has(s.id) || (healthOf(s)?.play !== undefined && !['playing', 'sleep'].includes(healthOf(s)!.play!)),
+      value: assigned.length ? `${playingOk}/${assigned.length}` : '—',
+      tone: playErr.size ? sevTone(worstSeverity(playIssues) ?? 'warning') : assigned.length ? 'ok' : 'off',
+      match: s => playErr.has(s.id),
     },
     {
       key: 'walls',
@@ -158,21 +161,23 @@ export function controlTiles({
       label: 'Médias',
       icon: Film,
       busy: media.testing,
+      // Lisibles / testés ; la couleur suit le même chiffre (plus de « 16/16 » en rouge).
       value: media.total ? `${media.ok}/${media.total}` : '—',
-      tone: mediaIssues.length ? sevTone(worstSeverity(mediaIssues)) : media.total ? 'ok' : 'off',
+      tone: media.broken ? 'bad' : media.slow || mediaIssues.length ? 'warn' : media.total ? 'ok' : 'off',
       match: s => mediaIssues.some(i => i.screenId === s.id || (i.configId && i.configId === s.configuration_id)),
     },
     {
       key: 'players',
-      label: 'Lecteurs',
+      label: 'Lecteurs à jour',
       icon: PackageCheck,
-      value: latest ? `${upToDate}/${screens.length}` : '—',
-      tone: latest && upToDate < screens.length ? 'warn' : latest ? 'ok' : 'off',
+      value: latest ? `${upToDate}/${android.length}` : '—',
+      tone: latest && upToDate < android.length ? 'warn' : latest ? 'ok' : 'off',
       match: s => !isWebPlayer(s) && (screenVersionCode(s) ?? 0) < latest,
     },
     {
       key: 'sleep',
-      label: 'Veille',
+      // Écrans qui s'éteignent vraiment hors horaires (autorisation donnée sur la TV).
+      label: 'Extinction nuit',
       icon: Moon,
       value: eligible.length ? `${turnsOff}/${eligible.length}` : '—',
       tone: sleepIssues.length ? sevTone(worstSeverity(sleepIssues)) : eligible.length ? (turnsOff < eligible.length ? 'warn' : 'ok') : 'off',
@@ -180,7 +185,7 @@ export function controlTiles({
     },
     {
       key: 'device',
-      label: 'Appareils',
+      label: 'Santé des TV',
       icon: HardDrive,
       value: measured.length ? `${measured.length - devIds.size}/${measured.length}` : '—',
       tone: devIssues.length ? sevTone(worstSeverity(devIssues)) : measured.length ? 'ok' : 'off',
@@ -212,7 +217,7 @@ export function ControlCenter({ tiles, active, onSelect }: { tiles: Tile[]; acti
             </span>
             <span className="w-full min-w-0">
               <span className={cn('block truncate text-lg font-black leading-tight tabular-nums sm:text-xl', VALUE[t.tone])}>{t.value}</span>
-              <span className="block truncate text-[11px] font-bold text-muted sm:text-xs">{t.label}</span>
+              <span className="line-clamp-2 block text-[11px] font-bold leading-tight text-muted sm:text-xs">{t.label}</span>
             </span>
           </button>
         );
