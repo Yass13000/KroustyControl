@@ -3,7 +3,7 @@ import { Activity, AlertTriangle, CalendarClock, ChevronRight, Clapperboard, Fil
 import { eventText, isNightOutage } from '../lib/diagnostics';
 import { useLibrary, useScreenEvents } from '../lib/data';
 import { libraryAccess } from '../lib/library';
-import { isImageUrl, isOnline, parseFormat, parsePlaylist, timeAgo } from '../lib/media';
+import { isImageUrl, isOnline, isSeparateWall, parseFormat, parsePlaylist, timeAgo } from '../lib/media';
 import type { AppScreen, Configuration, Group, ScreenEvent } from '../lib/types';
 import { cn } from './ui';
 
@@ -137,6 +137,12 @@ export default function Dashboard({ displayName, groups, configurations, screens
               const firstUrl = parsePlaylist(master?.video_url)[0];
               const thumb = firstUrl ? library.videos.find(v => v.url === firstUrl)?.thumbnail || null : null;
               const on = inWall.filter(s => isOnline(s.last_ping, now)).length;
+              // Mur « Séparé » : chaque case montre son propre média.
+              const separate = isSeparateWall(config.format, inWall);
+              const cellImage = (sc: AppScreen) => {
+                const u = parsePlaylist(sc.video_url)[0];
+                return u ? library.videos.find(v => v.url === u)?.thumbnail || (isImageUrl(u) ? u : '') : '';
+              };
               return (
                 <button
                   key={config.id}
@@ -144,7 +150,14 @@ export default function Dashboard({ displayName, groups, configurations, screens
                   onClick={() => onOpenWall(config.id)}
                   className="card w-[78%] flex-shrink-0 snap-start overflow-hidden p-2.5 text-left transition hover:-translate-y-0.5 hover:shadow-lift active:scale-[0.99] sm:w-[46%] md:w-auto"
                 >
-                  <MiniWall config={config} screens={inWall} thumb={thumb} videoUrl={thumb ? null : firstUrl || null} now={now} />
+                  <MiniWall
+                    config={config}
+                    screens={inWall}
+                    thumb={separate ? null : thumb}
+                    videoUrl={separate || thumb ? null : firstUrl || null}
+                    cellImage={separate ? cellImage : undefined}
+                    now={now}
+                  />
                   <div className="flex items-center gap-2 px-1.5 pb-0.5 pt-3">
                     <div className="min-w-0 flex-1">
                       <p className="truncate text-[15px] font-bold text-ink">{group?.name}</p>
@@ -316,7 +329,22 @@ function Action({ icon, label, onClick, tone, alert }: { icon: ReactNode; label:
  * Mur en miniature : la vraie image du mur étalée sur ses écrans (fines séparations),
  * écrans hors ligne grisés, emplacements vides en pointillés.
  */
-function MiniWall({ config, screens, thumb, videoUrl, now }: { config: Configuration; screens: AppScreen[]; thumb: string | null; videoUrl: string | null; now: number }) {
+function MiniWall({
+  config,
+  screens,
+  thumb,
+  videoUrl,
+  cellImage,
+  now,
+}: {
+  config: Configuration;
+  screens: AppScreen[];
+  thumb: string | null;
+  videoUrl: string | null;
+  /** Mur « Séparé » : image propre à chaque écran. */
+  cellImage?: (s: AppScreen) => string;
+  now: number;
+}) {
   const { rows, cols } = parseFormat(config.format);
   const cells: { x: number; y: number; s?: AppScreen }[] = [];
   for (let y = 0; y < rows; y++) for (let x = 0; x < cols; x++) cells.push({ x, y, s: screens.find(sc => sc.pos_x === x && sc.pos_y === y) });
@@ -345,11 +373,13 @@ function MiniWall({ config, screens, thumb, videoUrl, now }: { config: Configura
             <span
               key={`${x}-${y}`}
               className={cn(
-                'rounded-[4px] ring-[3px] ring-white',
+                'relative overflow-hidden rounded-[4px] ring-[3px] ring-white',
                 !s && 'border border-dashed border-white/70 bg-white/80',
                 s && !on && 'bg-ink/35 backdrop-grayscale',
               )}
-            />
+            >
+              {s && cellImage?.(s) && <img src={cellImage(s)} alt="" loading="lazy" className={cn('absolute inset-0 h-full w-full object-cover', !on && 'opacity-50 grayscale')} />}
+            </span>
           );
         })}
       </div>

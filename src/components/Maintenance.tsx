@@ -304,7 +304,13 @@ export default function Maintenance({ focusScreenId = null, groups, configuratio
             label: `Passer en ${fmt}`,
             run: async () => {
               must(await sbClient.from('configurations').update({ format: fmt }).eq('id', config.id));
-              must(await sbClient.from('screens_config').update({ total_cols: cols, total_rows: rows }).eq('configuration_id', config.id));
+              must(
+                await sbClient
+                  .from('screens_config')
+                  .update({ total_cols: cols, total_rows: rows })
+                  .eq('configuration_id', config.id)
+                  .or('total_cols.gt.1,total_rows.gt.1'), // mur « Séparé » : les écrans restent seuls
+              );
             },
           });
         }

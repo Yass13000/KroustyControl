@@ -73,8 +73,9 @@ export async function pairTv(code: string, t: PairTarget) {
       configuration_id: t.config?.id ?? null,
       pos_x: t.x,
       pos_y: t.y,
-      total_cols: t.cols,
-      total_rows: t.rows,
+      // Mur « Séparé » (voisin en écran seul) : le nouvel écran aussi, pour afficher sa vidéo en entier.
+      total_cols: t.sibling && t.sibling.total_cols * t.sibling.total_rows <= 1 ? 1 : t.cols,
+      total_rows: t.sibling && t.sibling.total_cols * t.sibling.total_rows <= 1 ? 1 : t.rows,
       video_url: t.sibling?.video_url ?? defaultPlaylist,
       audio_url: t.sibling?.audio_url ?? '',
       rotation: t.rotation,

@@ -229,7 +229,7 @@ export function diagnose({ screens, configurations, groups, videos, media, now, 
         detail: `${where} est en ${config.format}, l’écran est en position ${s.pos_x + 1},${s.pos_y + 1}`,
         fixable: true,
       });
-    } else if (s.total_cols !== cols || s.total_rows !== rows) {
+    } else if ((s.total_cols !== cols || s.total_rows !== rows) && s.total_cols * s.total_rows > 1) {
       add({
         kind: 'format_mismatch',
         severity: 'warning',

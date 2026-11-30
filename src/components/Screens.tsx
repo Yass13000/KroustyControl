@@ -6,7 +6,7 @@ import { supports } from '../lib/playerRelease';
 import WeekCalendar from './WeekCalendar';
 import { refreshWallSchedule } from '../lib/pairing';
 import { prepareImage } from '../lib/image';
-import { FORMATS, fileNameFromUrl, isImageUrl, isOnline, parseFormat, parsePlaylist, timeAgo, transformStorageUrl } from '../lib/media';
+import { FORMATS, fileNameFromUrl, isImageUrl, isOnline, isSeparateWall, parseFormat, parsePlaylist, timeAgo, transformStorageUrl } from '../lib/media';
 import type { AppScreen, Configuration, Group, Profile } from '../lib/types';
 import { Badge, Button, EmptyState, IconButton, Input, Modal, PageTitle, Segmented, Select, Spinner, StatusDot, Switch, cn, useFeedback } from './ui';
 
@@ -236,14 +236,17 @@ export default function Screens({ focusConfigId = null, groups, configurations, 
           .eq('configuration_id', config.id)
           .or(`pos_x.gte.${cols},pos_y.gte.${rows}`),
       );
-      must(
-        await sbClient
-          .from('screens_config')
-          .update({ total_cols: cols, total_rows: rows })
-          .eq('configuration_id', config.id)
-          .lt('pos_x', cols)
-          .lt('pos_y', rows),
-      );
+      // Mur « Séparé » : ses écrans restent des écrans seuls (1x1).
+      if (!isSeparateWall(config.format, screens.filter(s => s.configuration_id === config.id))) {
+        must(
+          await sbClient
+            .from('screens_config')
+            .update({ total_cols: cols, total_rows: rows })
+            .eq('configuration_id', config.id)
+            .lt('pos_x', cols)
+            .lt('pos_y', rows),
+        );
+      }
       must(await sbClient.from('configurations').update({ format: nextFormat }).eq('id', config.id));
     }, 'Format mis à jour');
   };
@@ -277,7 +280,9 @@ export default function Screens({ focusConfigId = null, groups, configurations, 
   const submitAssign = async (screenId: string) => {
     if (!assignTarget) return;
     const { configId, format, x, y } = assignTarget;
-    const { rows, cols } = parseFormat(format);
+    // Mur « Séparé » : le nouvel écran est un écran seul, comme ses voisins.
+    const separate = isSeparateWall(format, screens.filter(s => s.configuration_id === configId));
+    const { rows, cols } = separate ? { rows: 1, cols: 1 } : parseFormat(format);
     setAssignTarget(null);
     // Horaires du restaurant, et programmation du mur réappliquée pour ce nouvel écran.
     const group = groups.find(g => g.id === configurations.find(c => c.id === configId)?.group_id);

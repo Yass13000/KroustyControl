@@ -41,6 +41,17 @@ export const parseFormat = (format: string) => {
   return { rows: rows || 1, cols: cols || 1 };
 };
 
+/**
+ * Mur « Séparé » : chaque écran affiche sa propre playlist en entier. Il est alors enregistré
+ * comme écran seul (1x1) — sinon le lecteur se croit morceau du mur, découpe l'image et attend la synchro.
+ * Sa place dans la grille (pos_x / pos_y) reste celle du mur, pour l'affichage dans l'app.
+ */
+export const isSoloScreen = (s: { total_cols: number; total_rows: number }) => (s.total_cols || 1) * (s.total_rows || 1) <= 1;
+export const isSeparateWall = (format: string, wallScreens: { total_cols: number; total_rows: number }[]) => {
+  const { rows, cols } = parseFormat(format);
+  return rows * cols > 1 && wallScreens.some(isSoloScreen);
+};
+
 /** Convertit un lien de partage Dropbox / Google Drive en lien de lecture directe. */
 export const transformStorageUrl = (url: string): string => {
   if (!url) return '';

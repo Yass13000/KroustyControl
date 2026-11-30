@@ -449,7 +449,8 @@ function layout(row: ScreenRow) {
   // Mur : chaque écran affiche sa part de l'image (pas de synchronisation entre écrans web).
   stage.style.width = `${cols * 100}vw`;
   stage.style.height = `${rows * 100}vh`;
-  stage.style.transform = `translate(${-(row.pos_x || 0) * 100}vw, ${-(row.pos_y || 0) * 100}vh)`;
+  // Écran seul (mur « Séparé » compris) : image entière, quelle que soit sa place dans la grille.
+  stage.style.transform = cols * rows > 1 ? `translate(${-(row.pos_x || 0) * 100}vw, ${-(row.pos_y || 0) * 100}vh)` : 'none';
   app.classList.toggle('flipped', row.rotation === 180);
 }
 

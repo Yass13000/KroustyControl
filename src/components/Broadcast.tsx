@@ -25,8 +25,8 @@ import Schedules from './Schedules';
 import { albumsForGroups } from '../lib/library';
 import { FORMAT_SHORT, resolveFormat, usageFormats } from '../lib/videoFormat';
 import { errorMessage, mustAll, useLibrary } from '../lib/data';
-import { FORMATS, fileNameFromUrl, isImageUrl, isOnline, parseFormat, parsePlaylist, playlistHasImages, transformStorageUrl } from '../lib/media';
-import { supportsImages } from '../lib/playerRelease';
+import { FORMATS, fileNameFromUrl, isImageUrl, isOnline, isSeparateWall, parseFormat, parsePlaylist, playlistHasImages, transformStorageUrl } from '../lib/media';
+import { supports, supportsImages } from '../lib/playerRelease';
 import type { AppScreen, Configuration, Group, GroupMode } from '../lib/types';
 import { Badge, Button, EmptyState, IconButton, Input, Modal, PageTitle, Segmented, Spinner, StatusDot, Switch, cn, useFeedback } from './ui';
 
@@ -146,11 +146,15 @@ export default function Broadcast({
    * (playlists différentes = « Séparé »). Avant : toujours « Unique » par défaut, et valider
    * la playlist d'un mur « Séparé » donnait à tous ses écrans la même playlist.
    */
-  const modeOf = (configId: string): GroupMode => {
-    if (groupModes[configId]) return groupModes[configId];
-    const lists = screens.filter(s => s.configuration_id === configId).map(s => parsePlaylist(s.video_url).join(','));
-    return new Set(lists).size > 1 ? 'per-screen' : 'global';
+  /** Mode enregistré sur les écrans : « Séparé » = écrans réglés en écrans seuls (voir isSeparateWall). */
+  const storedModeOf = (configId: string): GroupMode => {
+    const config = configurations.find(c => c.id === configId);
+    const wall = screens.filter(s => s.configuration_id === configId);
+    if (config && isSeparateWall(config.format, wall)) return 'per-screen';
+    // Anciens murs « Séparé » (enregistrés avant la correction) : reconnus à leurs playlists différentes.
+    return new Set(wall.map(s => parsePlaylist(s.video_url).join(','))).size > 1 ? 'per-screen' : 'global';
   };
+  const modeOf = (configId: string): GroupMode => groupModes[configId] || storedModeOf(configId);
 
   /* ------------------------------ Sélection ------------------------------ */
 
@@ -254,6 +258,13 @@ export default function Broadcast({
     }
 
     if (activeEdits.video) {
+      // Mode du mur : comparé à ce que les écrans ont vraiment (écran seul ou morceau du mur).
+      const geometryDiffers = targets.some(c => {
+        const separate = selectedCount === 1 && modeOf(c.id) === 'per-screen';
+        const { rows, cols } = parseFormat(c.format);
+        return screensOf(c).some(s => (separate ? s.total_cols * s.total_rows > 1 : s.total_cols !== cols || s.total_rows !== rows));
+      });
+      if (geometryDiffers) changes.push('Mode');
       const globalUrl = transformStorageUrl((attributionInputs[globalVideoKeyOf(src)] || '').trim());
       const differs = targets.some(c => {
         const perScreen = selectedCount === 1 && modeOf(c.id) === 'per-screen';
@@ -291,6 +302,14 @@ export default function Broadcast({
     if (blocked.length > 0) {
       toast(`Images : lecteur 1.6 requis sur ${blocked.length > 2 ? `${blocked.length} écrans` : blocked.join(', ')}`, 'error');
       return;
+    }
+    // « Séparé » : les écrans autres que le premier doivent avoir le lecteur 1.14 (sinon ils restent figés).
+    if (activeEdits.video && selectedCount === 1 && modeOf(targetConfigIds[0]) === 'per-screen') {
+      const old = screens.filter(s => s.configuration_id === targetConfigIds[0] && !(s.pos_x === 0 && s.pos_y === 0) && !supports(s, 'separate'));
+      if (old.length > 0) {
+        toast(`Séparé : lecteur 1.14 requis sur ${old.length > 2 ? `${old.length} écrans` : old.map(s => s.id).join(', ')} (Suivi → Lecteurs)`, 'error');
+        return;
+      }
     }
     // Playlist vide = écran noir : on demande confirmation au lieu de le découvrir au restaurant.
     if (activeEdits.video) {
@@ -351,7 +370,8 @@ export default function Broadcast({
           if (selectedCount === 1 && mode === 'per-screen') {
             inConfig.forEach(s => {
               const isMaster = s.pos_x === 0 && s.pos_y === 0;
-              const payload: Record<string, unknown> = { total_cols: cols, total_rows: rows, pos_x: s.pos_x, pos_y: s.pos_y };
+              // Écran seul (1x1) : vidéo entière, sans découpe ni attente de synchro ; sa place reste celle du mur.
+              const payload: Record<string, unknown> = { total_cols: 1, total_rows: 1, pos_x: s.pos_x, pos_y: s.pos_y };
               if (activeEdits.video) payload.video_url = transformStorageUrl((attributionInputs[screenVideoKeyOf(s.id)] || '').trim());
               if (activeEdits.audio) payload.audio_url = isMaster ? restaurantAudioUrl : '';
               queries.push(sbClient.from('screens_config').update(payload).eq('id', s.id));
@@ -613,6 +633,11 @@ export default function Broadcast({
               />
             }
           >
+            <p className="-mt-1 px-1 text-xs text-muted">
+              {mode === 'global'
+                ? 'Une seule playlist étalée sur tout le mur, écrans synchronisés.'
+                : 'Chaque écran affiche sa propre playlist, en entier, sans synchronisation.'}
+            </p>
             {mode === 'global' ? (
               renderPlaylist(globalVideoKeyOf(config.id), '')
             ) : perScreen.length > 0 ? (
