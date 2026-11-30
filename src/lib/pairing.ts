@@ -3,7 +3,7 @@
 // Ici, on lui donne son nom et sa place sur un mur ; elle reçoit la commande « adopt:<nom> » et démarre.
 
 import { sbClient } from './supabase';
-import { must } from './data';
+import { must, uuid } from './data';
 import { pairingId } from './pairingIds';
 import type { AppScreen, Configuration, Group } from './types';
 
@@ -93,7 +93,7 @@ export async function pairTv(code: string, t: PairTarget) {
   must(
     await sbClient
       .from('screens_config')
-      .update({ command: `adopt:${t.name}`, command_id: crypto.randomUUID(), command_at: new Date().toISOString() })
+      .update({ command: `adopt:${t.name}`, command_id: uuid(), command_at: new Date().toISOString() })
       .eq('id', pairingId(code)),
   );
 }

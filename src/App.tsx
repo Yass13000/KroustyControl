@@ -1,8 +1,9 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from 'react';
 import type { User } from '@supabase/supabase-js';
-import { AlertCircle, Clapperboard, House, Moon, Rocket, Stethoscope, Eye, EyeOff, Lock, LogOut, Mail, MonitorPlay, RotateCcw, X } from 'lucide-react';
+import { AlertCircle, Clapperboard, House, Moon, Rocket, Stethoscope, Eye, EyeOff, Lock, LogOut, Mail, MonitorPlay, RefreshCw, Sparkles, WifiOff, X } from 'lucide-react';
 import { sbAuth } from './lib/supabase';
-import { clearSharedCaches, useFleetData, useNow } from './lib/data';
+import { clearSharedCaches, refreshLibrary, useFleetData, useNow } from './lib/data';
+import { useLayer } from './lib/layers';
 import { isImageUrl, isOnline } from './lib/media';
 import type { GroupMode } from './lib/types';
 import Broadcast from './components/Broadcast';
@@ -20,6 +21,16 @@ import { Button, FeedbackProvider, IconButton, Input, cn, useFeedback } from './
 export type { AppScreen } from './lib/types';
 
 type Tab = 'dashboard' | 'accueil' | 'appareils' | 'bibliotheque' | 'maintenance';
+
+/** Raccourci d'une page vers une autre : ce qu'il faut y ouvrir en arrivant. */
+interface Focus {
+  /** Mur à ouvrir (Diffuser : son réglage ; Écrans : sa fiche). */
+  configId?: string;
+  /** Écran dont la fiche de suivi s'ouvre. */
+  screenId?: string;
+  /** Médias : ouvrir directement l'ajout d'un média. */
+  upload?: boolean;
+}
 
 /**
  * Lien du QR code affiché sur une TV neuve : …/?tv=CODE.
@@ -100,7 +111,13 @@ function Login({ onLogged }: { onLogged: (u: User) => void }) {
     setError(null);
     const { data, error } = await sbAuth.auth.signInWithPassword({ email: email.trim(), password });
     if (error) {
-      setError(error.message === 'Invalid login credentials' ? 'Identifiants incorrects' : error.message);
+      setError(
+        error.message === 'Invalid login credentials'
+          ? 'Email ou mot de passe incorrect'
+          : /fetch|network/i.test(error.message)
+            ? 'Pas de connexion internet'
+            : error.message,
+      );
     } else if (data.user) {
       onLogged(data.user);
     }
@@ -175,14 +192,20 @@ function Login({ onLogged }: { onLogged: (u: User) => void }) {
 /* ============================== APPLICATION ============================== */
 
 export function Main({ user }: { user: User }) {
-  const { confirm } = useFeedback();
+  const { confirm, toast } = useFeedback();
   const fleet = useFleetData(user);
   const now = useNow(15000);
 
   // À chaque ouverture de l'app : le tableau de bord.
   const [activeTab, setActiveTab] = useState<Tab>('dashboard');
-  // Mur à ouvrir directement dans « Diffuser » (depuis le tableau de bord).
-  const [focusConfigId, setFocusConfigId] = useState<string | null>(null);
+  // Ce que la page d'arrivée doit ouvrir (raccourcis entre pages) ; vidé à chaque changement d'onglet.
+  const [focus, setFocus] = useState<Focus | null>(null);
+  const go = (tab: Tab, target: Focus | null = null) => {
+    setFocus(target);
+    setActiveTab(tab);
+  };
+  const newVersion = useNewVersion();
+  const [refreshing, setRefreshing] = useState(false);
   // Connexion d'une TV : code lu dans le QR code, ou '' pour le saisir ; null = fermé.
   const [pairCode, setPairCode] = useState<string | null>(() => {
     const code = pendingPairCode;
@@ -203,6 +226,9 @@ export function Main({ user }: { user: User }) {
     window.scrollTo({ top: 0 });
   }, [activeTab]);
 
+  // Bouton « Retour » du téléphone : d'un onglet, on revient à l'accueil (au lieu de quitter l'app).
+  useLayer(activeTab !== 'dashboard', () => setActiveTab('dashboard'), { escape: false, lock: false });
+
   const totalScreens = fleet.screens.length;
   // Pastille rouge sur l'onglet Maintenance quand un problème critique est détecté (hors test des vidéos).
   const criticalCount = fleet.isSuperAdmin
@@ -221,12 +247,20 @@ export function Main({ user }: { user: User }) {
     }
   };
 
-  const hardRefresh = async () => {
-    const ok = await confirm({
-      title: "Réinitialiser l'application ?",
-      confirmLabel: 'Réinitialiser',
-    });
-    if (!ok) return;
+  /** Recharge toutes les données sans relancer l'app (écrans, restaurants, médias). */
+  const refreshAll = async () => {
+    if (refreshing) return;
+    setRefreshing(true);
+    try {
+      await Promise.all([fleet.refresh(), refreshLibrary()]);
+      toast('Données à jour');
+    } finally {
+      setRefreshing(false);
+    }
+  };
+
+  /** Relance l'app sur sa dernière version (vide aussi les anciens caches). */
+  const reloadApp = async () => {
     try {
       if ('serviceWorker' in navigator) {
         const regs = await navigator.serviceWorker.getRegistrations();
@@ -278,6 +312,30 @@ export function Main({ user }: { user: User }) {
       </header>
 
       <main className="mx-auto w-full max-w-md flex-1 px-4 pb-36 pt-7 md:max-w-4xl xl:max-w-6xl">
+        {/* Nouvelle version en ligne : un toucher pour la charger (l'app installée reste sinon sur l'ancienne). */}
+        {newVersion && (
+          <button
+            type="button"
+            onClick={reloadApp}
+            className="mb-4 flex w-full items-center gap-3 rounded-2xl bg-ink px-4 py-3 text-left text-sm font-bold text-white shadow-lift transition active:scale-[0.99]"
+          >
+            <Sparkles className="h-5 w-5 flex-shrink-0 text-brand-200" />
+            <span className="min-w-0 flex-1">Nouvelle version disponible</span>
+            <span className="rounded-full bg-white px-3 py-1 text-xs font-extrabold text-ink">Mettre à jour</span>
+          </button>
+        )}
+
+        {/* Chargement en échec : on le dit, au lieu d'afficher des listes vides ou figées. */}
+        {fleet.error && (
+          <div role="alert" className="mb-4 flex items-center gap-3 rounded-2xl border border-red-200 bg-red-50 px-4 py-3 text-sm font-semibold text-red-700">
+            <WifiOff className="h-5 w-5 flex-shrink-0" />
+            <span className="min-w-0 flex-1">Connexion impossible · les données ne sont pas à jour</span>
+            <Button size="sm" variant="secondary" loading={refreshing} onClick={refreshAll}>
+              Réessayer
+            </Button>
+          </div>
+        )}
+
         <div key={activeTab} className="animate-in fade-in slide-in-from-bottom-2 duration-300">
           {tab === 'dashboard' && (
             <Dashboard
@@ -286,28 +344,28 @@ export function Main({ user }: { user: User }) {
               configurations={fleet.configurations}
               screens={fleet.screens}
               isSuperAdmin={fleet.isSuperAdmin}
+              loading={fleet.loading}
               now={now}
               criticalCount={criticalCount}
-              onOpenWall={id => {
-                setFocusConfigId(id);
-                setActiveTab('accueil');
-              }}
-              onNavigate={t => {
-                setFocusConfigId(null);
-                setActiveTab(t);
-              }}
+              onOpenWall={id => go('accueil', { configId: id })}
+              onOpenScreen={fleet.isSuperAdmin ? id => go('maintenance', { screenId: id }) : undefined}
+              onUpload={() => go('bibliotheque', { upload: true })}
+              onPair={() => setPairCode('')}
+              onNavigate={t => go(t)}
             />
           )}
 
           {tab === 'accueil' && (
             <Broadcast
-              focusConfigId={focusConfigId}
+              focusConfigId={focus?.configId ?? null}
               groups={fleet.groups}
               configurations={fleet.configurations}
               screens={fleet.screens}
               isSuperAdmin={fleet.isSuperAdmin}
               loading={fleet.loading}
+              now={now}
               onSaved={fleet.refresh}
+              onOpenWall={id => go('appareils', { configId: id })}
               attributionInputs={attributionInputs}
               setAttributionInputs={setAttributionInputs}
               groupModes={groupModes}
@@ -317,6 +375,7 @@ export function Main({ user }: { user: User }) {
 
           {tab === 'appareils' && (
             <Screens
+              focusConfigId={focus?.configId ?? null}
               groups={fleet.groups}
               configurations={fleet.configurations}
               screens={fleet.screens}
@@ -325,14 +384,33 @@ export function Main({ user }: { user: User }) {
               onChanged={fleet.refresh}
               now={now}
               onPair={() => setPairCode('')}
+              onBroadcast={id => go('accueil', { configId: id })}
+              onOpenScreen={fleet.isSuperAdmin ? id => go('maintenance', { screenId: id }) : undefined}
               waitingCount={fleet.isSuperAdmin ? fleet.waiting.filter(w => isOnline(w.last_ping, now)).length : 0}
             />
           )}
 
-          {tab === 'bibliotheque' && <Videos isSuperAdmin={fleet.isSuperAdmin} onPlayVideo={setPlayingVideoSrc} screens={fleet.screens} configurations={fleet.configurations} groups={fleet.groups} />}
+          {tab === 'bibliotheque' && (
+            <Videos
+              isSuperAdmin={fleet.isSuperAdmin}
+              startUpload={!!focus?.upload}
+              onPlayVideo={setPlayingVideoSrc}
+              screens={fleet.screens}
+              configurations={fleet.configurations}
+              groups={fleet.groups}
+            />
+          )}
 
           {tab === 'maintenance' && (
-            <Maintenance groups={fleet.groups} configurations={fleet.configurations} screens={fleet.screens} onChanged={fleet.refresh} />
+            <Maintenance
+              focusScreenId={focus?.screenId ?? null}
+              groups={fleet.groups}
+              configurations={fleet.configurations}
+              screens={fleet.screens}
+              onChanged={fleet.refresh}
+              onOpenWall={id => go('appareils', { configId: id })}
+              onBroadcast={id => go('accueil', { configId: id })}
+            />
           )}
         </div>
 
@@ -354,12 +432,12 @@ export function Main({ user }: { user: User }) {
         <footer className="pt-10 text-center">
           <button
             type="button"
-            onClick={hardRefresh}
-            aria-label="Réinitialiser l'application"
-            title="Réinitialiser l'application"
-            className="inline-flex h-10 w-10 items-center justify-center rounded-full text-muted/50 transition hover:bg-sand hover:text-muted"
+            onClick={refreshAll}
+            disabled={refreshing}
+            className="inline-flex h-10 items-center gap-2 rounded-full px-4 text-xs font-bold text-muted/70 transition hover:bg-sand hover:text-muted"
           >
-            <RotateCcw className="h-4 w-4" />
+            <RefreshCw className={cn('h-4 w-4', refreshing && 'animate-spin')} />
+            Actualiser
           </button>
         </footer>
       </main>
@@ -368,22 +446,14 @@ export function Main({ user }: { user: User }) {
         className="fixed bottom-[max(1rem,env(safe-area-inset-bottom))] left-1/2 z-40 flex w-[calc(100%-2rem)] max-w-md -translate-x-1/2 items-center justify-around gap-1 rounded-full border border-line bg-white/90 p-1.5 shadow-lift backdrop-blur-xl"
         aria-label="Navigation principale"
       >
-        <NavButton active={tab === 'dashboard'} onClick={() => setActiveTab('dashboard')} icon={<House className="h-5 w-5" />} label="Accueil" />
-        <NavButton
-          active={tab === 'accueil'}
-          onClick={() => {
-            setFocusConfigId(null);
-            setActiveTab('accueil');
-          }}
-          icon={<Rocket className="h-5 w-5" />}
-          label="Diffuser"
-        />
-        <NavButton active={tab === 'appareils'} onClick={() => setActiveTab('appareils')} icon={<MonitorPlay className="h-5 w-5" />} label="Écrans" />
-        <NavButton active={tab === 'bibliotheque'} onClick={() => setActiveTab('bibliotheque')} icon={<Clapperboard className="h-5 w-5" />} label="Médias" />
+        <NavButton active={tab === 'dashboard'} onClick={() => go('dashboard')} icon={<House className="h-5 w-5" />} label="Accueil" />
+        <NavButton active={tab === 'accueil'} onClick={() => go('accueil')} icon={<Rocket className="h-5 w-5" />} label="Diffuser" />
+        <NavButton active={tab === 'appareils'} onClick={() => go('appareils')} icon={<MonitorPlay className="h-5 w-5" />} label="Écrans" />
+        <NavButton active={tab === 'bibliotheque'} onClick={() => go('bibliotheque')} icon={<Clapperboard className="h-5 w-5" />} label="Médias" />
         {fleet.isSuperAdmin && (
           <NavButton
             active={tab === 'maintenance'}
-            onClick={() => setActiveTab('maintenance')}
+            onClick={() => go('maintenance')}
             icon={<Stethoscope className="h-5 w-5" />}
             label="Suivi"
             alert={criticalCount > 0}
@@ -394,6 +464,39 @@ export function Main({ user }: { user: User }) {
       {playingVideoSrc && <VideoPlayer src={playingVideoSrc} onClose={() => setPlayingVideoSrc(null)} />}
     </div>
   );
+}
+
+/**
+ * Nouvelle version mise en ligne ? L'app installée sur un téléphone reste ouverte des jours :
+ * au retour à l'écran (au plus toutes les 15 min), on compare le fichier de l'app avec celui du site.
+ */
+function useNewVersion() {
+  const [available, setAvailable] = useState(false);
+  useEffect(() => {
+    const current = document.querySelector<HTMLScriptElement>('script[type="module"][src*="/assets/"]')?.getAttribute('src');
+    if (!current) return; // développement local : rien à comparer
+    let last = Date.now();
+    let stopped = false;
+    const check = async () => {
+      if (document.hidden || Date.now() - last < 15 * 60_000) return;
+      last = Date.now();
+      try {
+        const html = await (await fetch('/', { cache: 'no-store' })).text();
+        const live = html.match(/src="(\/assets\/[^"]+\.js)"/)?.[1];
+        if (!stopped && live && live !== current) setAvailable(true);
+      } catch {
+        // hors connexion : nouvel essai au prochain retour
+      }
+    };
+    document.addEventListener('visibilitychange', check);
+    const id = window.setInterval(check, 5 * 60_000);
+    return () => {
+      stopped = true;
+      document.removeEventListener('visibilitychange', check);
+      window.clearInterval(id);
+    };
+  }, []);
+  return available;
 }
 
 function NavButton({ active, onClick, icon, label, alert }: { active: boolean; onClick: () => void; icon: ReactNode; label: string; alert?: boolean }) {
@@ -417,16 +520,7 @@ function NavButton({ active, onClick, icon, label, alert }: { active: boolean; o
 }
 
 function VideoPlayer({ src, onClose }: { src: string; onClose: () => void }) {
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
-    document.addEventListener('keydown', onKey);
-    const prev = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
-    return () => {
-      document.removeEventListener('keydown', onKey);
-      document.body.style.overflow = prev;
-    };
-  }, [onClose]);
+  useLayer(true, onClose);
 
   return (
     <div className="fixed inset-0 z-[60] flex flex-col items-center justify-center bg-black/95 p-4 backdrop-blur-md animate-in fade-in duration-200" role="dialog" aria-modal="true">

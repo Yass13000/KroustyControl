@@ -206,6 +206,8 @@ export function useFleetData(user: User | null) {
   const [configurations, setConfigurations] = useState<Configuration[]>([]);
   const [screens, setScreens] = useState<AppScreen[]>([]);
   const [loading, setLoading] = useState(true);
+  /** Dernier chargement en échec (réseau coupé…) : l'app le dit au lieu d'afficher une liste vide. */
+  const [error, setError] = useState<string | null>(null);
 
   const role = useRole(user);
   const isSuperAdmin = role === 'admin';
@@ -260,8 +262,10 @@ export function useFleetData(user: User | null) {
       setGroups(loadedGroups);
       setConfigurations(loadedConfigs);
       setScreens(loadedScreens);
+      setError(null);
     } catch (err) {
       console.error('Chargement des données :', err);
+      setError(errorMessage(err));
     } finally {
       setLoading(false);
     }
@@ -275,6 +279,9 @@ export function useFleetData(user: User | null) {
       return;
     }
     refresh();
+    // Réseau revenu (tunnel, Wi-Fi du restaurant…) : on recharge sans attendre un geste.
+    window.addEventListener('online', refresh);
+    return () => window.removeEventListener('online', refresh);
   }, [userId, refresh]);
 
   // Temps réel : regroupe les rafales d'événements en un seul rechargement.
@@ -301,7 +308,9 @@ export function useFleetData(user: User | null) {
               scheduleRefresh();
               return;
             }
-            setScreens(prev => prev.map(s => (s.id === next.id ? next : s)));
+            // Fusion, pas remplacement : Supabase n'envoie pas les longues valeurs inchangées
+            // (playlist de nombreux médias, voyants) ; l'écran les perdait à chaque signal de vie.
+            setScreens(prev => prev.map(s => (s.id === next.id ? { ...s, ...next } : s)));
             return;
           }
           scheduleRefresh();
@@ -315,7 +324,7 @@ export function useFleetData(user: User | null) {
   const fleetScreens = useMemo(() => screens.filter(s => !isPairingRow(s)), [screens]);
   const waiting = useMemo(() => screens.filter(isPairingRow), [screens]);
 
-  return { groups, configurations, screens: fleetScreens, waiting, loading, role, isSuperAdmin, refresh };
+  return { groups, configurations, screens: fleetScreens, waiting, loading, error, role, isSuperAdmin, refresh };
 }
 
 /** Liste des comptes (admin uniquement) : sert à choisir le propriétaire d'un écran ou d'un restaurant. */
@@ -362,12 +371,24 @@ export function useScreenEvents(limit = EVENTS_LIMIT) {
   return { events, available: state ? state.available : null };
 }
 
+/** Identifiant unique (UUID v4) ; `crypto.randomUUID` manque sur les iPhone d'avant iOS 15.4. */
+export function uuid(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') return crypto.randomUUID();
+  const b = new Uint8Array(16);
+  if (typeof crypto !== 'undefined' && crypto.getRandomValues) crypto.getRandomValues(b);
+  else for (let i = 0; i < 16; i++) b[i] = Math.floor(Math.random() * 256);
+  b[6] = (b[6] & 0x0f) | 0x40;
+  b[8] = (b[8] & 0x3f) | 0x80;
+  const h = Array.from(b, x => x.toString(16).padStart(2, '0'));
+  return `${h.slice(0, 4).join('')}-${h.slice(4, 6).join('')}-${h.slice(6, 8).join('')}-${h.slice(8, 10).join('')}-${h.slice(10).join('')}`;
+}
+
 /** Envoie une commande à un écran : le lecteur l'exécute à son prochain relevé (≤ 1 min, 5 min en veille ; anciens lecteurs : 30 s). */
 export async function sendScreenCommand(screenIds: string[], command: ScreenCommand) {
   const at = new Date().toISOString();
   await mustAll(
     screenIds.map(id =>
-      sbClient.from('screens_config').update({ command, command_id: crypto.randomUUID(), command_at: at }).eq('id', id),
+      sbClient.from('screens_config').update({ command, command_id: uuid(), command_at: at }).eq('id', id),
     ),
   );
 }
@@ -431,6 +452,9 @@ const libraryCache = createShared<{ albums: Album[]; videos: VideoFile[] }>(asyn
   must(v);
   return { albums: (a.data || []) as Album[], videos: (v.data || []) as VideoFile[] };
 }, { albums: [], videos: [] });
+
+/** Recharge la médiathèque pour tous les onglets (bouton « Actualiser »). */
+export const refreshLibrary = () => libraryCache.load(true);
 
 /**
  * Médiathèque partagée par tous les onglets : chargée une fois, gardée 10 min.

@@ -206,7 +206,7 @@ export default function Schedules({
                       aria-pressed={on}
                       aria-label={DAY_NAMES[i]}
                       title={DAY_NAMES[i]}
-                      onClick={() => save(s.id, { days: on ? s.days.filter(x => x !== day) : [...s.days, day].sort() })}
+                      onClick={() => save(s.id, { days: on ? s.days.filter(x => x !== day) : [...s.days, day].sort((a, b) => a - b) })}
                       className={cn('h-8 w-8 rounded-lg text-[11px] font-black transition', on ? 'bg-brand text-white' : 'bg-cream text-muted hover:bg-sand')}
                     >
                       {d}
@@ -218,7 +218,7 @@ export default function Schedules({
                 <input
                   type="time"
                   value={hhmm(s.start_time)}
-                  onChange={e => save(s.id, { start_time: e.target.value })}
+                  onChange={e => e.target.value && save(s.id, { start_time: e.target.value })}
                   aria-label="Début"
                   className="h-9 rounded-xl border border-line bg-white px-2 text-sm font-bold tabular-nums text-ink outline-none focus:border-brand"
                 />
@@ -226,12 +226,22 @@ export default function Schedules({
                 <input
                   type="time"
                   value={hhmm(s.end_time)}
-                  onChange={e => save(s.id, { end_time: e.target.value })}
+                  onChange={e => e.target.value && save(s.id, { end_time: e.target.value })}
                   aria-label="Fin"
                   className="h-9 rounded-xl border border-line bg-white px-2 text-sm font-bold tabular-nums text-ink outline-none focus:border-brand"
                 />
               </div>
             </div>
+
+            {s.enabled && (s.days.length === 0 || hhmm(s.start_time) === hhmm(s.end_time) || playlist.length === 0) && (
+              <p className="rounded-xl bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-800">
+                {s.days.length === 0
+                  ? 'Aucun jour choisi : ce créneau ne s’appliquera jamais.'
+                  : hhmm(s.start_time) === hhmm(s.end_time)
+                    ? 'Début et fin identiques : ce créneau ne dure aucune minute.'
+                    : 'Aucun média : la playlist normale reste diffusée.'}
+              </p>
+            )}
 
             <div className="flex flex-wrap items-center gap-1.5">
               {playlist.map((url, i) => (
@@ -310,14 +320,20 @@ export default function Schedules({
                     key={v.id}
                     type="button"
                     onClick={() => {
+                      const current = parsePlaylist(picker.video_url);
+                      if (inList) {
+                        save(picker.id, { video_url: current.filter(u => u !== v.url).join(',') });
+                        return;
+                      }
                       const old = screens.filter(s => !supportsImages(s));
                       if (isImageUrl(v.url) && old.length > 0) {
                         toast(`Images : lecteur 1.6 requis sur ${old.length > 2 ? `${old.length} écrans` : old.map(s => s.id).join(', ')}`, 'error');
                         return;
                       }
-                      save(picker.id, { video_url: [...parsePlaylist(picker.video_url), v.url].join(',') });
+                      save(picker.id, { video_url: [...current, v.url].join(',') });
                     }}
-                    className="flex w-full items-center gap-3 rounded-2xl border border-line bg-white p-3 text-left transition hover:border-brand/40"
+                    aria-pressed={inList}
+                    className={cn('flex w-full items-center gap-3 rounded-2xl border p-3 text-left transition', inList ? 'border-emerald-300 bg-emerald-50' : 'border-line bg-white hover:border-brand/40')}
                   >
                     <Film className="h-5 w-5 flex-shrink-0 text-brand" />
                     <span className="min-w-0 flex-1 truncate text-sm font-bold text-ink">{v.name}</span>

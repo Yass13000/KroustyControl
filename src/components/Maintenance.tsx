@@ -22,6 +22,9 @@ import {
   Unplug,
   Wrench,
   XCircle,
+  LayoutGrid,
+  Rocket,
+  X,
 } from 'lucide-react';
 import { sbClient } from '../lib/supabase';
 import { errorMessage, must, sendScreenCommand, useAccounts, useLibrary, useNow, useScreenEvents, useVideoAnalyses } from '../lib/data';
@@ -49,10 +52,16 @@ import { supports } from '../lib/playerRelease';
 import { Button, EmptyState, IconButton, Modal, PageTitle, Segmented, StatusDot, cn, useFeedback } from './ui';
 
 interface MaintenanceProps {
+  /** Écran dont la fiche s'ouvre en arrivant (raccourci depuis l'accueil ou Écrans). */
+  focusScreenId?: string | null;
   groups: Group[];
   configurations: Configuration[];
   screens: AppScreen[];
   onChanged: () => void;
+  /** Ouvre le mur dans « Écrans ». */
+  onOpenWall: (configId: string) => void;
+  /** Ouvre le mur dans « Diffuser ». */
+  onBroadcast: (configId: string) => void;
 }
 
 const UNASSIGNED = { configuration_id: null, total_cols: 1, total_rows: 1, pos_x: 0, pos_y: 0, video_url: '', audio_url: '' };
@@ -69,7 +78,7 @@ interface LogEvent {
   kind: 'ping' | 'online' | 'offline' | 'content';
 }
 
-export default function Maintenance({ groups, configurations, screens, onChanged }: MaintenanceProps) {
+export default function Maintenance({ focusScreenId = null, groups, configurations, screens, onChanged, onOpenWall, onBroadcast }: MaintenanceProps) {
   const { toast, confirm } = useFeedback();
   const library = useLibrary();
   const journal = useScreenEvents();
@@ -82,7 +91,7 @@ export default function Maintenance({ groups, configurations, screens, onChanged
   const [media, setMedia] = useState<Record<string, MediaStatus>>({});
   const [testing, setTesting] = useState(false);
   const [filter, setFilter] = useState<'all' | Severity>('all');
-  const [openScreenId, setOpenScreenId] = useState<string | null>(null);
+  const [openScreenId, setOpenScreenId] = useState<string | null>(focusScreenId);
   const [tab, setTab] = useState<'issues' | 'screens' | 'players' | 'history'>('issues');
   // Tuile du centre de contrôle sélectionnée : filtre la liste des écrans.
   const [tileFilter, setTileFilter] = useState<string | null>(null);
@@ -352,6 +361,17 @@ export default function Maintenance({ groups, configurations, screens, onChanged
     }
   };
 
+  /** Commande restée en attente (TV éteinte, débranchée…) : on la retire pour débloquer les boutons. */
+  const cancelCommand = async (s: AppScreen) => {
+    try {
+      must(await sbClient.from('screens_config').update({ command: null, command_id: null, command_at: null }).eq('id', s.id));
+      toast('Commande annulée');
+      onChanged();
+    } catch (err) {
+      toast(errorMessage(err), 'error');
+    }
+  };
+
   /* ------------------------------ Rapports ------------------------------ */
 
   const stamp = () => new Date().toLocaleString('fr-FR', { dateStyle: 'short', timeStyle: 'short' });
@@ -436,7 +456,7 @@ export default function Maintenance({ groups, configurations, screens, onChanged
   return (
     <div className="space-y-5">
       <PageTitle
-        title="Maintenance"
+        title="Suivi"
         subtitle={healthy ? 'Tout fonctionne' : `${counts.critical + counts.warning} problème${counts.critical + counts.warning > 1 ? 's' : ''} à traiter`}
         actions={
           <div className="flex gap-2">
@@ -629,7 +649,24 @@ export default function Maintenance({ groups, configurations, screens, onChanged
           )}
 
           {visibleScreens.length === 0 ? (
-            <EmptyState icon={<CheckCircle2 className="h-6 w-6" />} title="Rien à signaler" />
+            <EmptyState
+              icon={<CheckCircle2 className="h-6 w-6" />}
+              title={activeTile || groupFilter !== null ? 'Aucun écran dans ce filtre' : 'Aucun écran'}
+              action={
+                (activeTile || groupFilter !== null) && (
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    onClick={() => {
+                      setTileFilter(null);
+                      setGroupFilter(null);
+                    }}
+                  >
+                    Tout afficher
+                  </Button>
+                )
+              }
+            />
           ) : (
             screenSections.map(section => (
               <section key={section.id ?? 'none'} className="space-y-2">
@@ -792,6 +829,17 @@ export default function Maintenance({ groups, configurations, screens, onChanged
           </ul>
         )}
 
+        {config && (
+          <div className="grid grid-cols-2 gap-2">
+            <Button variant="soft" size="sm" icon={<Rocket className="h-4 w-4" />} onClick={() => onBroadcast(config.id)}>
+              Diffuser
+            </Button>
+            <Button variant="secondary" size="sm" icon={<LayoutGrid className="h-4 w-4" />} onClick={() => onOpenWall(config.id)}>
+              Voir le mur
+            </Button>
+          </div>
+        )}
+
         <HealthGrid
           s={s}
           online={on}
@@ -919,10 +967,16 @@ export default function Maintenance({ groups, configurations, screens, onChanged
             )}
           </div>
           {pending && (
-            <p className="flex items-center gap-2 rounded-2xl bg-amber-50 px-3 py-2.5 text-sm font-semibold text-amber-700">
-              <Loader2 className="h-4 w-4 animate-spin" />
-              {commandLabel(s.command)} · en attente{s.command_at ? ` depuis ${timeAgo(s.command_at, now).replace('il y a ', '')}` : ''}
-            </p>
+            <div className="flex items-center gap-2 rounded-2xl bg-amber-50 py-1.5 pl-3 pr-1.5 text-sm font-semibold text-amber-700">
+              <Loader2 className="h-4 w-4 flex-shrink-0 animate-spin" />
+              <span className="min-w-0 flex-1">
+                {commandLabel(s.command)} · en attente{s.command_at ? ` depuis ${timeAgo(s.command_at, now).replace('il y a ', '')}` : ''}
+                {!on && ' · écran hors ligne'}
+              </span>
+              <Button size="sm" variant="ghost" icon={<X className="h-4 w-4" />} onClick={() => cancelCommand(s)}>
+                Annuler
+              </Button>
+            </div>
           )}
           {!pending && s.command_ack_at && (
             <p className="px-1 text-xs text-muted">

@@ -1,5 +1,5 @@
 import type { CSSProperties, ReactNode } from 'react';
-import { Activity, AlertTriangle, CalendarClock, ChevronRight, Clapperboard, Film, LayoutGrid, Moon, MonitorPlay, Power, Rocket, Send, Stethoscope, Store, Upload, WifiOff, type LucideIcon } from 'lucide-react';
+import { Activity, AlertTriangle, CalendarClock, ChevronRight, Clapperboard, Film, LayoutGrid, Moon, MonitorPlay, Power, QrCode, Rocket, Send, Stethoscope, Store, Upload, WifiOff, type LucideIcon } from 'lucide-react';
 import { commandLabel } from '../lib/diagnostics';
 import { useLibrary, useScreenEvents } from '../lib/data';
 import { libraryAccess } from '../lib/library';
@@ -13,9 +13,17 @@ interface DashboardProps {
   configurations: Configuration[];
   screens: AppScreen[];
   isSuperAdmin: boolean;
+  /** Premier chargement en cours : pas de « Tout fonctionne » ni de « 0/0 » trompeurs. */
+  loading: boolean;
   now: number;
   criticalCount: number;
   onOpenWall: (configId: string) => void;
+  /** Ouvre la fiche de suivi d'un écran (admin). */
+  onOpenScreen?: (screenId: string) => void;
+  /** Ouvre directement l'ajout d'un média. */
+  onUpload: () => void;
+  /** Connecter une nouvelle TV (QR code). */
+  onPair: () => void;
   onNavigate: (tab: 'accueil' | 'appareils' | 'bibliotheque' | 'maintenance') => void;
 }
 
@@ -24,7 +32,7 @@ const greeting = (d: Date) => {
   return h < 5 ? 'Bonne nuit' : h < 12 ? 'Bonjour' : h < 18 ? 'Bon après-midi' : 'Bonsoir';
 };
 
-export default function Dashboard({ displayName, groups, configurations, screens, isSuperAdmin, now, criticalCount, onOpenWall, onNavigate }: DashboardProps) {
+export default function Dashboard({ displayName, groups, configurations, screens, isSuperAdmin, loading, now, criticalCount, onOpenWall, onOpenScreen, onUpload, onPair, onNavigate }: DashboardProps) {
   const library = useLibrary();
   const journal = useScreenEvents(40);
 
@@ -60,7 +68,28 @@ export default function Dashboard({ displayName, groups, configurations, screens
         </h1>
       </header>
 
+      {/* --- Compte sans écran : le premier pas, directement --- */}
+      {!loading && screens.length === 0 && (
+        <section className="card flex flex-col items-center gap-3 p-6 text-center">
+          <span className="flex h-14 w-14 items-center justify-center rounded-2xl bg-brand-50 text-brand">
+            <QrCode className="h-7 w-7" />
+          </span>
+          <p className="text-lg font-extrabold text-ink">Connectez votre première TV</p>
+          <p className="max-w-xs text-sm text-muted">Installez SYNK sur la TV, puis scannez le QR code qu’elle affiche.</p>
+          <button
+            type="button"
+            onClick={onPair}
+            className="sheen mt-1 inline-flex h-12 items-center gap-2 rounded-2xl bg-gradient-to-b from-[#ff8a3d] to-brand-600 px-6 text-sm font-bold text-white shadow-brand active:scale-[0.97]"
+          >
+            <QrCode className="h-5 w-5" /> Connecter une TV
+          </button>
+        </section>
+      )}
+
       {/* --- État du parc --- */}
+      {loading && screens.length === 0 ? (
+        <section className="card h-[152px] animate-pulse bg-sand/40" aria-label="Chargement" />
+      ) : screens.length > 0 && (
       <section className="card relative overflow-hidden p-5">
         <div className="pointer-events-none absolute -right-16 -top-16 h-48 w-48 rounded-full bg-brand/10 blur-2xl" />
         <div className="relative flex items-center gap-5">
@@ -74,14 +103,15 @@ export default function Dashboard({ displayName, groups, configurations, screens
               {asleep > 0 && <Legend color="bg-indigo-400" label="En veille" value={asleep} />}
               <Legend color="bg-muted/35" label="Hors ligne" value={offline} />
             </ul>
-            {isSuperAdmin && criticalCount > 0 && (
-              <button type="button" onClick={() => onNavigate('maintenance')} className="mt-3 inline-flex items-center gap-1 text-sm font-bold text-brand-700 hover:underline">
-                Voir la maintenance <ChevronRight className="h-4 w-4" />
+            {isSuperAdmin && !healthy && (
+              <button type="button" onClick={() => onNavigate('maintenance')} className="mt-3 inline-flex min-h-9 items-center gap-1 text-sm font-bold text-brand-700 hover:underline">
+                Voir le suivi <ChevronRight className="h-4 w-4" />
               </button>
             )}
           </div>
         </div>
       </section>
+      )}
 
       {/* --- Chiffres clés --- */}
       <section className="grid grid-cols-2 gap-3 sm:grid-cols-4">
@@ -129,10 +159,10 @@ export default function Dashboard({ displayName, groups, configurations, screens
       {/* --- Raccourcis --- */}
       <section className="grid grid-cols-2 gap-3 sm:grid-cols-4">
         <Action icon={<Rocket className="h-5 w-5" />} label="Diffuser" tone="brand" onClick={() => onNavigate('accueil')} />
-        <Action icon={<Upload className="h-5 w-5" />} label="Ajouter un média" onClick={() => onNavigate('bibliotheque')} />
+        <Action icon={<Upload className="h-5 w-5" />} label="Ajouter un média" onClick={onUpload} />
         <Action icon={<CalendarClock className="h-5 w-5" />} label="Programmer" onClick={() => onNavigate('accueil')} />
         {isSuperAdmin ? (
-          <Action icon={<Stethoscope className="h-5 w-5" />} label="Maintenance" onClick={() => onNavigate('maintenance')} alert={criticalCount > 0} />
+          <Action icon={<Stethoscope className="h-5 w-5" />} label="Suivi" onClick={() => onNavigate('maintenance')} alert={criticalCount > 0} />
         ) : (
           <Action icon={<MonitorPlay className="h-5 w-5" />} label="Mes écrans" onClick={() => onNavigate('appareils')} />
         )}
@@ -146,12 +176,19 @@ export default function Dashboard({ displayName, groups, configurations, screens
           </h2>
           <ul className="card divide-y divide-sand overflow-hidden">
             {recent.map(e => (
-              <li key={e.id} className="flex items-center gap-3 px-4 py-3 text-sm">
-                <EventIcon e={e} />
-                <span className="min-w-0 flex-1 truncate">
-                  <span className="font-bold text-ink">{e.screen_id}</span> <span className="text-muted">{eventText(e)}</span>
-                </span>
-                <span className="flex-shrink-0 text-xs tabular-nums text-muted">{timeAgo(e.created_at, now)}</span>
+              <li key={e.id}>
+                <button
+                  type="button"
+                  disabled={!onOpenScreen}
+                  onClick={() => onOpenScreen?.(e.screen_id)}
+                  className="flex w-full items-center gap-3 px-4 py-3 text-left text-sm transition enabled:hover:bg-cream/70"
+                >
+                  <EventIcon e={e} />
+                  <span className="min-w-0 flex-1 truncate">
+                    <span className="font-bold text-ink">{e.screen_id}</span> <span className="text-muted">{eventText(e)}</span>
+                  </span>
+                  <span className="flex-shrink-0 text-xs tabular-nums text-muted">{timeAgo(e.created_at, now)}</span>
+                </button>
               </li>
             ))}
           </ul>

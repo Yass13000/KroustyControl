@@ -12,10 +12,24 @@ export interface PreparedImage {
 
 export const isImageFile = (f: File) => /^image\/(jpeg|png|webp)$/.test(f.type) || /\.(jpe?g|png|webp)$/i.test(f.name);
 
-export async function prepareImage(source: File): Promise<PreparedImage> {
-  const bitmap = await createImageBitmap(source, { imageOrientation: 'from-image' });
+/** Décodage de l'image ; repli pour les navigateurs qui refusent l'option d'orientation (anciens Safari). */
+async function decode(source: File): Promise<ImageBitmap> {
   try {
-    const scale = Math.min(1, MAX_SIDE / Math.max(bitmap.width, bitmap.height));
+    return await createImageBitmap(source, { imageOrientation: 'from-image' });
+  } catch {
+    try {
+      return await createImageBitmap(source);
+    } catch {
+      throw new Error('Format d’image non pris en charge (JPEG, PNG ou WebP)');
+    }
+  }
+}
+
+/** `maxSide` : 3840 px pour les TV ; plus petit pour une simple photo d'illustration. */
+export async function prepareImage(source: File, maxSide = MAX_SIDE): Promise<PreparedImage> {
+  const bitmap = await decode(source);
+  try {
+    const scale = Math.min(1, maxSide / Math.max(bitmap.width, bitmap.height));
     const width = Math.round(bitmap.width * scale);
     const height = Math.round(bitmap.height * scale);
     const canvas = document.createElement('canvas');

@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, Check, CheckCircle2, CloudUpload, FileText, HardDrive, Image as ImageIcon, ChevronLeft, ChevronRight, ClipboardCopy, Copy, Film, FolderOpen, FolderPlus, Gauge, Link2, Loader2, Pencil, MonitorPlay, Play, Plus, RefreshCw, Search, Trash2, Video, XCircle } from 'lucide-react';
+import { createPortal } from 'react-dom';
+import { useLayer } from '../lib/layers';
+import { AlertTriangle, Check, CheckCircle2, CloudUpload, Upload, FileText, HardDrive, Image as ImageIcon, ChevronLeft, ChevronRight, ClipboardCopy, Copy, Film, FolderOpen, FolderPlus, Gauge, Link2, Loader2, Pencil, MonitorPlay, Play, Plus, RefreshCw, Search, Trash2, Video, XCircle } from 'lucide-react';
 import { sbClient } from '../lib/supabase';
 import { errorMessage, must, useLibrary, useVideoAnalyses } from '../lib/data';
 import { IMAGE_SECONDS, fileExtension, googleDriveThumbnail, isGoogleDrive, isImageUrl, parsePlaylist, transformStorageUrl } from '../lib/media';
@@ -28,6 +30,8 @@ import { Button, EmptyState, Field, IconButton, Input, Modal, PageTitle, Segment
 
 interface VideosProps {
   isSuperAdmin: boolean;
+  /** Arrivée par « Ajouter un média » : la fenêtre d'ajout s'ouvre directement. */
+  startUpload?: boolean;
   onPlayVideo: (fileUrl: string) => void;
   /** Écrans visibles par le compte : sert à indiquer où chaque vidéo est diffusée. */
   screens?: AppScreen[];
@@ -76,7 +80,7 @@ const generateThumbnail = (url: string, image = false): Promise<string> =>
     video.src = url;
   });
 
-export default function Videos({ isSuperAdmin, onPlayVideo, screens = [], configurations = [], groups = [] }: VideosProps) {
+export default function Videos({ isSuperAdmin, startUpload = false, onPlayVideo, screens = [], configurations = [], groups = [] }: VideosProps) {
   const { toast, confirm } = useFeedback();
   const library = useLibrary();
   const { loading, refresh } = library;
@@ -184,6 +188,27 @@ export default function Videos({ isSuperAdmin, onPlayVideo, screens = [], config
   const [busy, setBusy] = useState(false);
 
   const activeAlbum = albums.find(a => a.id === activeAlbumId) || null;
+  // « Retour » (téléphone) ferme le dossier ouvert au lieu de quitter la page.
+  useLayer(!!activeAlbum, () => setActiveAlbumId(null), { lock: true });
+
+  /** Dossiers où ce compte peut ajouter : ceux de ses restaurants (+ la bibliothèque commune pour l'admin). */
+  const uploadAlbums = albums.filter(a => access.canManage(a)).sort((a, b) => a.name.localeCompare(b.name, 'fr'));
+  /** Ajouter un média : dans le dossier ouvert, sinon le premier dossier modifiable (changeable dans la fenêtre). */
+  const openUpload = () => {
+    const target = activeAlbum && access.canManage(activeAlbum) ? activeAlbum : uploadAlbums[0];
+    if (target) setAddVideoAlbumId(target.id);
+    else if (access.canCreate) {
+      toast('Créez d’abord un dossier', 'info');
+      setShowCreateAlbum(true);
+    }
+  };
+  const startedUpload = useRef(false);
+  useEffect(() => {
+    if (!startUpload || startedUpload.current || loading) return;
+    startedUpload.current = true;
+    openUpload();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [startUpload, loading]);
   const videosOf = (albumId: string) => videos.filter(v => v.album_id === albumId);
   const filteredAlbums = albums.filter(a => a.name.toLowerCase().includes(albumSearchQuery.toLowerCase()));
 
@@ -231,9 +256,13 @@ export default function Videos({ isSuperAdmin, onPlayVideo, screens = [], config
   const handleDeleteAlbum = async (album: Album) => {
     if (!access.canManage(album)) return;
     const count = videosOf(album.id).length;
+    const playing = videosOf(album.id).filter(v => (usage.get(v.url) || []).length > 0).length;
     const ok = await confirm({
       title: `Supprimer « ${album.name} » ?`,
-      message: count > 0 ? `${count} vidéo${count > 1 ? 's' : ''}` : undefined,
+      message:
+        count > 0
+          ? `${count} média${count > 1 ? 's' : ''} retiré${count > 1 ? 's' : ''} de la médiathèque${playing ? ` · ${playing} encore diffusé${playing > 1 ? 's' : ''} (les écrans les gardent)` : ''}.`
+          : undefined,
       confirmLabel: 'Supprimer',
       danger: true,
     });
@@ -487,7 +516,15 @@ export default function Videos({ isSuperAdmin, onPlayVideo, screens = [], config
 
   const handleDeleteVideo = async (video: VideoFile) => {
     if (!access.canManage(albumOf(video.album_id))) return;
-    const ok = await confirm({ title: `Retirer « ${video.name} » ?`, confirmLabel: 'Retirer', danger: true });
+    const usedOn = usage.get(video.url) || [];
+    const ok = await confirm({
+      title: `Retirer « ${video.name} » ?`,
+      message: usedOn.length
+        ? `Encore diffusé sur ${usedOn.length > 2 ? `${usedOn.length} écrans` : usedOn.join(', ')} : ces écrans continuent de l’afficher jusqu’à ce que vous changiez leur playlist.`
+        : 'Il disparaît de la médiathèque.',
+      confirmLabel: 'Retirer',
+      danger: true,
+    });
     if (!ok) return;
     try {
       must(await sbClient.from('videos').delete().eq('id', video.id));
@@ -515,11 +552,18 @@ export default function Videos({ isSuperAdmin, onPlayVideo, screens = [], config
       <PageTitle
         title="Médias"
         actions={
-          access.canCreate && (
-            <IconButton label="Nouveau dossier" variant="secondary" onClick={() => setShowCreateAlbum(true)}>
-              <FolderPlus className="h-5 w-5" />
-            </IconButton>
-          )
+          <div className="flex gap-2">
+            {(uploadAlbums.length > 0 || access.canCreate) && (
+              <Button size="sm" icon={<Upload className="h-4 w-4" />} onClick={openUpload}>
+                Ajouter
+              </Button>
+            )}
+            {access.canCreate && (
+              <IconButton label="Nouveau dossier" variant="secondary" onClick={() => setShowCreateAlbum(true)}>
+                <FolderPlus className="h-5 w-5" />
+              </IconButton>
+            )}
+          </div>
         }
       />
 
@@ -648,8 +692,8 @@ export default function Videos({ isSuperAdmin, onPlayVideo, screens = [], config
       )}
 
       {/* ======================= VUE DOSSIER (plein écran) ======================= */}
-      {activeAlbum && (
-        <div className="fixed inset-0 z-40 overflow-y-auto bg-cream animate-in fade-in slide-in-from-right-4 duration-300">
+      {activeAlbum && createPortal(
+        <div className="fixed inset-0 z-40 overflow-y-auto overscroll-contain bg-cream animate-in fade-in slide-in-from-right-4 duration-300">
           <div className="sticky top-0 z-10 border-b border-line bg-cream/90 px-4 pb-3 pt-[max(0.75rem,env(safe-area-inset-top))] backdrop-blur-xl">
             <div className="mx-auto flex max-w-4xl items-center gap-3">
               <IconButton label="Retour" variant="secondary" onClick={() => setActiveAlbumId(null)}>
@@ -728,8 +772,14 @@ export default function Videos({ isSuperAdmin, onPlayVideo, screens = [], config
                 ))}
               </div>
             )}
+            {access.canManage(activeAlbum) && (
+              <Button block size="lg" variant="soft" className="mt-5" icon={<Upload className="h-5 w-5" />} onClick={() => setAddVideoAlbumId(activeAlbum.id)}>
+                Ajouter un média
+              </Button>
+            )}
           </div>
-        </div>
+        </div>,
+        document.body,
       )}
 
       {/* ======================= CONTRÔLE QUALITÉ ======================= */}
@@ -916,7 +966,7 @@ export default function Videos({ isSuperAdmin, onPlayVideo, screens = [], config
         open={!!addVideoAlbumId && access.canManage(albumOf(addVideoAlbumId))}
         onClose={() => progress === null && closeAddVideo()}
         z="z-[60]"
-        title="Nouvelle vidéo"
+        title="Ajouter un média"
         footer={
           <div className="flex gap-2">
             <Button variant="secondary" block onClick={closeAddVideo}>
@@ -960,6 +1010,17 @@ export default function Videos({ isSuperAdmin, onPlayVideo, screens = [], config
               </span>
             )}
           </div>
+
+          {uploadAlbums.length > 1 && (
+            <Select value={addVideoAlbumId || ''} onChange={e => setAddVideoAlbumId(e.target.value)} aria-label="Dossier" disabled={busy}>
+              {uploadAlbums.map(a => (
+                <option key={a.id} value={a.id}>
+                  {a.name}
+                  {showOwner ? ` · ${ownerLabel(a, groups)}` : ''}
+                </option>
+              ))}
+            </Select>
+          )}
 
           <Input id="video-name" value={newVideoName} onChange={e => setNewVideoName(e.target.value)} placeholder="Nom" aria-label="Nom" disabled={busy} />
 

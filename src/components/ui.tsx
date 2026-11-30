@@ -10,9 +10,11 @@ import {
   type InputHTMLAttributes,
   type ReactNode,
   type SelectHTMLAttributes,
+  type TouchEvent,
 } from 'react';
 import { createPortal } from 'react-dom';
 import { AlertTriangle, CheckCircle2, ChevronDown, Info, Loader2, X, XCircle } from 'lucide-react';
+import { useLayer } from '../lib/layers';
 
 export const cn = (...classes: (string | false | null | undefined)[]) => classes.filter(Boolean).join(' ');
 
@@ -287,50 +289,99 @@ interface ModalProps {
 }
 
 export function Modal({ open, onClose, title, subtitle, leading, headerActions, footer, size = 'md', children, z = 'z-50' }: ModalProps) {
-  const onCloseRef = useRef(onClose);
-  onCloseRef.current = onClose;
+  // Échap et « Retour » ferment seulement la fenêtre du dessus ; la page derrière ne défile plus.
+  useLayer(open, onClose);
 
+  const sheetRef = useRef<HTMLDivElement>(null);
+  const backdropRef = useRef<HTMLDivElement>(null);
+
+  // Clavier / lecteur d'écran : le focus entre dans la fenêtre, puis revient où il était.
   useEffect(() => {
     if (!open) return;
-    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onCloseRef.current();
-    document.addEventListener('keydown', onKey);
-    const prevOverflow = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
+    const previous = document.activeElement as HTMLElement | null;
+    const sheet = sheetRef.current;
+    if (sheet && !sheet.contains(document.activeElement)) sheet.focus({ preventScroll: true });
     return () => {
-      document.removeEventListener('keydown', onKey);
-      document.body.style.overflow = prevOverflow;
+      // Jamais vers un champ de saisie : le clavier du téléphone se rouvrirait tout seul.
+      if (previous && document.contains(previous) && !/^(INPUT|TEXTAREA|SELECT)$/.test(previous.tagName)) previous.focus({ preventScroll: true });
     };
   }, [open]);
+
+  // Sur téléphone : la poignée (et l'en-tête) se tirent vers le bas pour fermer.
+  const drag = useRef<{ y: number; dy: number } | null>(null);
+  const onDragStart = (e: TouchEvent<HTMLDivElement>) => {
+    if (window.matchMedia('(min-width: 640px)').matches) return;
+    // Un champ de saisie, un bouton ou une liste dans l'en-tête gardent leur comportement.
+    if ((e.target as HTMLElement).closest('input,select,textarea,button,a,label')) return;
+    drag.current = { y: e.touches[0].clientY, dy: 0 };
+  };
+  const onDragMove = (e: TouchEvent<HTMLDivElement>) => {
+    const d = drag.current;
+    const sheet = sheetRef.current;
+    if (!d || !sheet) return;
+    d.dy = Math.max(0, e.touches[0].clientY - d.y);
+    sheet.style.transition = 'none';
+    sheet.style.transform = `translateY(${d.dy}px)`;
+    if (backdropRef.current) backdropRef.current.style.opacity = String(Math.max(0.3, 1 - d.dy / 500));
+  };
+  const onDragEnd = () => {
+    const d = drag.current;
+    const sheet = sheetRef.current;
+    drag.current = null;
+    if (!d || !sheet) return;
+    const close = d.dy > 110;
+    sheet.style.transition = 'transform 0.2s ease';
+    sheet.style.transform = close ? 'translateY(100%)' : '';
+    if (backdropRef.current) backdropRef.current.style.opacity = '';
+    if (!close) return;
+    window.setTimeout(() => {
+      onClose();
+      // Fermeture refusée (envoi en cours…) : la fenêtre remonte au lieu de rester cachée.
+      window.setTimeout(() => {
+        if (sheetRef.current) sheetRef.current.style.transform = '';
+      }, 80);
+    }, 160);
+  };
 
   if (!open) return null;
 
   return createPortal(
     <div className={cn('fixed inset-0 flex items-end justify-center sm:items-center sm:p-4', z)} role="dialog" aria-modal="true">
-      <div className="absolute inset-0 bg-ink/50 backdrop-blur-sm animate-in fade-in duration-200" onClick={onClose} />
+      <div ref={backdropRef} className="absolute inset-0 bg-ink/50 backdrop-blur-sm animate-in fade-in duration-200" onClick={onClose} />
       <div
+        ref={sheetRef}
+        tabIndex={-1}
         className={cn(
-          'relative flex max-h-[92dvh] w-full flex-col overflow-hidden rounded-t-[28px] bg-white shadow-2xl sm:rounded-[28px]',
+          'relative flex max-h-[92dvh] w-full flex-col overflow-hidden rounded-t-[28px] bg-white shadow-2xl outline-none sm:rounded-[28px]',
           'animate-in fade-in slide-in-from-bottom-6 duration-300 sm:zoom-in-95 sm:slide-in-from-bottom-2',
           size === 'sm' && 'sm:max-w-sm',
           size === 'md' && 'sm:max-w-lg',
           size === 'lg' && 'sm:max-w-2xl',
         )}
       >
-        <div className="mx-auto mt-2.5 h-1.5 w-10 rounded-full bg-line sm:hidden" aria-hidden />
-        {(title || leading || headerActions) && (
-          <div className="flex items-center gap-3 border-b border-sand px-5 pb-4 pt-3 sm:pt-5">
-            {leading}
-            <div className="min-w-0 flex-1">
-              {title &&
-                (typeof title === 'string' ? <h2 className="truncate text-lg font-extrabold text-ink">{title}</h2> : <div className="text-lg font-extrabold text-ink">{title}</div>)}
-              {subtitle && <p className="truncate text-sm text-muted">{subtitle}</p>}
+        <div className="touch-none" onTouchStart={onDragStart} onTouchMove={onDragMove} onTouchEnd={onDragEnd} onTouchCancel={onDragEnd}>
+          <div className="mx-auto mt-2.5 h-1.5 w-10 rounded-full bg-line sm:hidden" aria-hidden />
+          {(title || leading || headerActions) ? (
+            <div className="flex items-center gap-3 border-b border-sand px-5 pb-4 pt-3 sm:pt-5">
+              {leading}
+              <div className="min-w-0 flex-1">
+                {title &&
+                  (typeof title === 'string' ? (
+                    <h2 className="line-clamp-2 break-words text-lg font-extrabold leading-snug text-ink">{title}</h2>
+                  ) : (
+                    <div className="text-lg font-extrabold text-ink">{title}</div>
+                  ))}
+                {subtitle && <p className="truncate text-sm text-muted">{subtitle}</p>}
+              </div>
+              {headerActions}
+              <IconButton label="Fermer" onClick={onClose}>
+                <X className="h-5 w-5" />
+              </IconButton>
             </div>
-            {headerActions}
-            <IconButton label="Fermer" onClick={onClose}>
-              <X className="h-5 w-5" />
-            </IconButton>
-          </div>
-        )}
+          ) : (
+            <div className="h-3 sm:hidden" aria-hidden />
+          )}
+        </div>
         <div className="flex-1 overflow-y-auto overscroll-contain px-5 py-4">{children}</div>
         {footer && <div className="border-t border-sand bg-cream/60 px-5 py-4 pb-[max(1rem,env(safe-area-inset-bottom))]">{footer}</div>}
       </div>

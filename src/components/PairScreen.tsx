@@ -296,7 +296,7 @@ export default function PairScreen({
         /* ---------- Étape 2 : la place ---------- */
         <div className="space-y-4">
           <div className="flex items-center gap-3 rounded-2xl bg-ink px-4 py-3 text-white">
-            <Tv className="h-5 w-5 flex-shrink-0 text-brand-300" />
+            <Tv className="h-5 w-5 flex-shrink-0 text-brand-200" />
             <span className="font-mono text-base font-black tracking-widest">{code}</span>
             <span className="min-w-0 flex-1 truncate text-right text-xs text-white/60">{tv.device_model}</span>
             <StatusDot online={isOnline(tv.last_ping, now)} />

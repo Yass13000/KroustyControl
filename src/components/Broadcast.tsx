@@ -17,13 +17,15 @@ import {
   Sun,
   Trash2,
   ChevronLeft,
+  ExternalLink,
+  Image as ImageIcon,
 } from 'lucide-react';
 import { sbClient } from '../lib/supabase';
 import Schedules from './Schedules';
 import { albumsForGroups } from '../lib/library';
 import { FORMAT_SHORT, resolveFormat, usageFormats } from '../lib/videoFormat';
 import { errorMessage, mustAll, useLibrary } from '../lib/data';
-import { FORMATS, isOnline, parseFormat, parsePlaylist, playlistHasImages, transformStorageUrl } from '../lib/media';
+import { FORMATS, fileNameFromUrl, isImageUrl, isOnline, parseFormat, parsePlaylist, playlistHasImages, transformStorageUrl } from '../lib/media';
 import { supportsImages } from '../lib/playerRelease';
 import type { AppScreen, Configuration, Group, GroupMode } from '../lib/types';
 import { Badge, Button, EmptyState, IconButton, Input, Modal, PageTitle, Segmented, Spinner, StatusDot, Switch, cn, useFeedback } from './ui';
@@ -36,7 +38,10 @@ interface BroadcastProps {
   screens: AppScreen[];
   isSuperAdmin: boolean;
   loading: boolean;
+  now: number;
   onSaved: () => void;
+  /** Ouvre le mur dans « Écrans » (grille, positions, semaine). */
+  onOpenWall: (configId: string) => void;
   attributionInputs: Record<string, string>;
   setAttributionInputs: Dispatch<SetStateAction<Record<string, string>>>;
   groupModes: Record<string, GroupMode>;
@@ -57,13 +62,15 @@ export default function Broadcast({
   screens,
   isSuperAdmin,
   loading,
+  now,
   onSaved,
+  onOpenWall,
   attributionInputs,
   setAttributionInputs,
   groupModes,
   setGroupModes,
 }: BroadcastProps) {
-  const { toast } = useFeedback();
+  const { toast, confirm } = useFeedback();
   const library = useLibrary();
 
   const [scheduleInputs, setScheduleInputs] = useState<Record<string, { open: string; close: string }>>({});
@@ -80,15 +87,18 @@ export default function Broadcast({
 
   const groupById = useMemo(() => new Map(groups.map(g => [g.id, g])), [groups]);
 
-  // Pré-remplit les champs avec les valeurs actuelles (sans écraser une saisie en cours).
+  // Champs = ce que diffusent réellement les écrans, tant qu'on ne modifie pas la section :
+  // une programmation qui change la playlist à 11 h, ou une autre personne qui valide, s'affiche aussitôt.
+  // (Avant : les champs gardaient l'ancienne valeur et l'app montrait une playlist qui n'était plus diffusée.)
   useEffect(() => {
     setScheduleInputs(prev => {
       let changed = false;
       const next = { ...prev };
       configurations.forEach(c => {
-        if (!next[c.id]) {
-          const g = groupById.get(c.group_id);
-          next[c.id] = { open: hhmm(g?.open_time, '08:00'), close: hhmm(g?.close_time, '22:00') };
+        const g = groupById.get(c.group_id);
+        const live = { open: hhmm(g?.open_time, '08:00'), close: hhmm(g?.close_time, '22:00') };
+        if (!next[c.id] || (!activeEdits.schedule && (next[c.id].open !== live.open || next[c.id].close !== live.close))) {
+          next[c.id] = live;
           changed = true;
         }
       });
@@ -98,23 +108,24 @@ export default function Broadcast({
     setAttributionInputs(prev => {
       let changed = false;
       const next = { ...prev };
-      const fill = (key: string, value: string | null | undefined) => {
-        if (next[key] === undefined) {
-          next[key] = value || '';
+      const fill = (key: string, value: string | null | undefined, editing: boolean) => {
+        const v = value || '';
+        if (next[key] === undefined || (!editing && next[key] !== v)) {
+          next[key] = v;
           changed = true;
         }
       };
       configurations.forEach(c => {
         const inConfig = screens.filter(s => s.configuration_id === c.id);
         if (inConfig.length === 0) return;
-        const master = inConfig.find(s => s.pos_x === 0 && s.pos_y === 0);
-        fill(audioKeyOf(c.id), master?.audio_url);
-        fill(globalVideoKeyOf(c.id), inConfig[0]?.video_url);
-        inConfig.forEach(s => fill(screenVideoKeyOf(s.id), s.video_url));
+        const master = inConfig.find(s => s.pos_x === 0 && s.pos_y === 0) || inConfig[0];
+        fill(audioKeyOf(c.id), master?.audio_url, activeEdits.audio);
+        fill(globalVideoKeyOf(c.id), master?.video_url, activeEdits.video);
+        inConfig.forEach(s => fill(screenVideoKeyOf(s.id), s.video_url, activeEdits.video));
       });
       return changed ? next : prev;
     });
-  }, [configurations, screens, groupById, setAttributionInputs]);
+  }, [configurations, screens, groupById, setAttributionInputs, activeEdits]);
 
   // Mur ouvert depuis le tableau de bord : on fait défiler jusqu'à son réglage.
   useEffect(() => {
@@ -130,10 +141,24 @@ export default function Broadcast({
     }
   }, [isSuperAdmin, configurations]);
 
+  /**
+   * Mode du mur : choisi à la main, sinon déduit de ce que diffusent ses écrans
+   * (playlists différentes = « Séparé »). Avant : toujours « Unique » par défaut, et valider
+   * la playlist d'un mur « Séparé » donnait à tous ses écrans la même playlist.
+   */
+  const modeOf = (configId: string): GroupMode => {
+    if (groupModes[configId]) return groupModes[configId];
+    const lists = screens.filter(s => s.configuration_id === configId).map(s => parsePlaylist(s.video_url).join(','));
+    return new Set(lists).size > 1 ? 'per-screen' : 'global';
+  };
+
   /* ------------------------------ Sélection ------------------------------ */
 
-  const matchesSearch = (c: Configuration) =>
-    !restaurantSearch || (groupById.get(c.group_id)?.name || '').toLowerCase().includes(restaurantSearch.toLowerCase());
+  // Recherche sur le restaurant et sur le nom du mur.
+  const matchesSearch = (c: Configuration) => {
+    const q = restaurantSearch.trim().toLowerCase();
+    return !q || `${groupById.get(c.group_id)?.name || ''} ${c.name}`.toLowerCase().includes(q);
+  };
 
   const filteredConfigs = configurations.filter(c => (!formatFilter || c.format === formatFilter) && matchesSearch(c));
   const targetConfigIds = Object.keys(selectedConfigs).filter(id => selectedConfigs[id]);
@@ -171,7 +196,7 @@ export default function Broadcast({
 
   /* ------------------------------ Playlist ------------------------------ */
 
-  const videoNameByUrl = (url: string) => library.videos.find(v => v.url === url.trim())?.name || 'Vidéo externe';
+  const videoNameByUrl = (url: string) => library.videos.find(v => v.url === url.trim())?.name || fileNameFromUrl(url) || 'Média externe';
   const getPlaylist = (key: string) => parsePlaylist(attributionInputs[key]);
   const setPlaylist = (key: string, list: string[]) => updateAttribution(key, list.join(','));
 
@@ -231,7 +256,7 @@ export default function Broadcast({
     if (activeEdits.video) {
       const globalUrl = transformStorageUrl((attributionInputs[globalVideoKeyOf(src)] || '').trim());
       const differs = targets.some(c => {
-        const perScreen = selectedCount === 1 && (groupModes[c.id] || 'global') === 'per-screen';
+        const perScreen = selectedCount === 1 && modeOf(c.id) === 'per-screen';
         return screensOf(c).some(s => {
           const target = perScreen ? transformStorageUrl((attributionInputs[screenVideoKeyOf(s.id)] || '').trim()) : globalUrl;
           return (s.video_url || '') !== target;
@@ -250,7 +275,7 @@ export default function Broadcast({
     for (const configId of targetConfigIds) {
       const config = configurations.find(c => c.id === configId);
       if (!config) continue;
-      const perScreen = selectedCount === 1 && (groupModes[config.id] || 'global') === 'per-screen';
+      const perScreen = selectedCount === 1 && modeOf(config.id) === 'per-screen';
       for (const s of screens.filter(scr => scr.configuration_id === config.id)) {
         const playlist = attributionInputs[perScreen ? screenVideoKeyOf(s.id) : globalVideoKeyOf(targetConfigIds[0])];
         if (playlistHasImages(playlist) && !supportsImages(s)) blocked.push(s.id);
@@ -266,6 +291,25 @@ export default function Broadcast({
     if (blocked.length > 0) {
       toast(`Images : lecteur 1.6 requis sur ${blocked.length > 2 ? `${blocked.length} écrans` : blocked.join(', ')}`, 'error');
       return;
+    }
+    // Playlist vide = écran noir : on demande confirmation au lieu de le découvrir au restaurant.
+    if (activeEdits.video) {
+      const empty = targetConfigIds.flatMap(id => {
+        const perScreen = selectedCount === 1 && modeOf(id) === 'per-screen';
+        return screens
+          .filter(s => s.configuration_id === id)
+          .filter(s => parsePlaylist(attributionInputs[perScreen ? screenVideoKeyOf(s.id) : globalVideoKeyOf(targetConfigIds[0])]).length === 0)
+          .map(s => s.id);
+      });
+      if (empty.length > 0) {
+        const ok = await confirm({
+          title: 'Écran noir ?',
+          message: `Aucun média pour ${empty.length > 2 ? `${empty.length} écrans` : empty.join(', ')} : ${empty.length > 1 ? 'ils n’afficheront' : 'il n’affichera'} plus rien.`,
+          confirmLabel: 'Valider quand même',
+          danger: true,
+        });
+        if (!ok) return;
+      }
     }
     setIsSaving(true);
     try {
@@ -300,7 +344,7 @@ export default function Broadcast({
           const config = configurations.find(c => c.id === configId);
           if (!config) continue;
 
-          const mode = groupModes[config.id] || 'global';
+          const mode = modeOf(config.id);
           const inConfig = screens.filter(s => s.configuration_id === config.id);
           const { rows, cols } = parseFormat(config.format);
 
@@ -337,7 +381,7 @@ export default function Broadcast({
       // Mémorise la playlist « normale » de chaque mur (rétablie hors créneaux programmés).
       // Sans incidence si la migration des programmations n'est pas encore passée.
       if (activeEdits.video) {
-        const globalIds = targetConfigIds.filter(id => selectedCount > 1 || (groupModes[id] || 'global') === 'global');
+        const globalIds = targetConfigIds.filter(id => selectedCount > 1 || modeOf(id) === 'global');
         if (globalIds.length > 0) {
           await sbClient
             .from('configurations')
@@ -497,7 +541,7 @@ export default function Broadcast({
       const group = groupById.get(config.group_id);
       const { rows, cols } = parseFormat(config.format);
       const inConfig = screens.filter(s => s.configuration_id === config.id);
-      const mode = groupModes[config.id] || 'global';
+      const mode = modeOf(config.id);
 
       const slots: ReactNode[] = [];
       const perScreen: ReactNode[] = [];
@@ -514,7 +558,7 @@ export default function Broadcast({
             >
               {s ? (
                 <span className="flex max-w-full items-center gap-1.5 text-sm font-extrabold text-brand-800">
-                  <StatusDot online={isOnline(s.last_ping)} sleeping={s.power_state === 'sleep'} className="h-2 w-2" />
+                  <StatusDot online={isOnline(s.last_ping, now)} sleeping={s.power_state === 'sleep'} className="h-2 w-2" />
                   <span className="truncate">{s.id}</span>
                 </span>
               ) : (
@@ -531,11 +575,14 @@ export default function Broadcast({
       workspace = (
         <section id="broadcast-workspace" className="scroll-mt-4 card space-y-5 p-5 animate-in fade-in slide-in-from-bottom-2 duration-300">
           <div className="flex flex-wrap items-start justify-between gap-3 border-b border-sand pb-4">
-            <div className="min-w-0">
+            <div className="min-w-0 flex-1">
               <p className="truncate text-sm font-semibold text-muted">{group?.name}</p>
               <h2 className="truncate text-xl font-extrabold text-ink">{config.name}</h2>
             </div>
             <Badge tone="neutral">{config.format}</Badge>
+            <IconButton label="Voir le mur (écrans, semaine)" variant="secondary" onClick={() => onOpenWall(config.id)}>
+              <ExternalLink className="h-4.5 w-4.5" />
+            </IconButton>
           </div>
 
           <div className="grid gap-2.5" style={{ gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))` }}>
@@ -680,7 +727,7 @@ export default function Broadcast({
                     {filteredConfigs.map(config => {
                       const checked = !!selectedConfigs[config.id];
                       const inConfig = screens.filter(s => s.configuration_id === config.id);
-                      const online = inConfig.filter(s => isOnline(s.last_ping)).length;
+                      const online = inConfig.filter(s => isOnline(s.last_ping, now)).length;
                       return (
                         <button
                           key={config.id}
@@ -729,7 +776,7 @@ export default function Broadcast({
           {workspace}
 
           {selectedCount > 0 && (
-            <div className="sticky bottom-28 z-30 pt-2">
+            <div className={cn('z-30 pt-2', canValidate && 'sticky bottom-28')}>
               <Button
                 size="lg"
                 block
@@ -819,8 +866,17 @@ export default function Broadcast({
                   justAdded === video.id ? 'border-emerald-300 bg-emerald-50' : 'border-line bg-white hover:border-brand/40',
                 )}
               >
-                <span className="flex h-10 w-10 flex-shrink-0 items-center justify-center rounded-xl bg-cream text-brand">
-                  <Film className="h-5 w-5" />
+                <span className="relative flex h-10 w-14 flex-shrink-0 items-center justify-center overflow-hidden rounded-xl bg-cream text-brand">
+                  {video.thumbnail || isImageUrl(video.url) ? (
+                    <img src={video.thumbnail || video.url} alt="" loading="lazy" className="h-full w-full object-cover" />
+                  ) : (
+                    <Film className="h-5 w-5" />
+                  )}
+                  {isImageUrl(video.url) && (
+                    <span className="absolute bottom-0.5 right-0.5 rounded bg-black/55 p-0.5 text-white">
+                      <ImageIcon className="h-3 w-3" />
+                    </span>
+                  )}
                 </span>
                 <span className="min-w-0 flex-1 truncate text-sm font-bold text-ink">{video.name}</span>
                 {(() => {

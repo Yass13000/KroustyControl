@@ -1,10 +1,11 @@
 import { useMemo, useState, type ChangeEvent } from 'react';
-import { ArrowLeftRight, Camera, Check, ChevronLeft, Pencil, ChevronRight, Film, FlipVertical2, Hourglass, ImagePlus, LayoutGrid, Monitor, MonitorPlay, Plus, ScanEye, Search, Store, Trash2, Unplug, UserRound, QrCode, X } from 'lucide-react';
+import { ArrowLeftRight, Camera, Check, ChevronLeft, Pencil, ChevronRight, Film, FlipVertical2, Hourglass, ImagePlus, LayoutGrid, Monitor, MonitorPlay, Plus, Rocket, ScanEye, Search, Stethoscope, Store, Trash2, Unplug, UserRound, QrCode, X } from 'lucide-react';
 import { sbClient } from '../lib/supabase';
 import { errorMessage, must, mustAll, sendScreenCommand, useAccounts, useLibrary } from '../lib/data';
 import { supports } from '../lib/playerRelease';
 import WeekCalendar from './WeekCalendar';
 import { refreshWallSchedule } from '../lib/pairing';
+import { prepareImage } from '../lib/image';
 import { FORMATS, fileNameFromUrl, isImageUrl, isOnline, parseFormat, parsePlaylist, timeAgo, transformStorageUrl } from '../lib/media';
 import type { AppScreen, Configuration, Group, Profile } from '../lib/types';
 import { Badge, Button, EmptyState, IconButton, Input, Modal, PageTitle, Segmented, Select, Spinner, StatusDot, Switch, cn, useFeedback } from './ui';
@@ -12,6 +13,8 @@ import { Badge, Button, EmptyState, IconButton, Input, Modal, PageTitle, Segment
 export type { AppScreen } from '../lib/types';
 
 interface ScreensProps {
+  /** Mur à ouvrir en arrivant (raccourci depuis Diffuser ou Suivi). */
+  focusConfigId?: string | null;
   groups: Group[];
   configurations: Configuration[];
   screens: AppScreen[];
@@ -23,6 +26,10 @@ interface ScreensProps {
   onPair: () => void;
   /** TV allumées qui attendent d'être connectées. */
   waitingCount: number;
+  /** Ouvre le mur dans « Diffuser ». */
+  onBroadcast: (configId: string) => void;
+  /** Ouvre la fiche de suivi d'un écran (admin). */
+  onOpenScreen?: (screenId: string) => void;
 }
 
 /** Valeurs d'un écran remis « en attente » (non assigné). */
@@ -36,7 +43,7 @@ const UNASSIGNED = {
   audio_url: '',
 };
 
-export default function Screens({ groups, configurations, screens, isSuperAdmin, loading, onChanged, now, onPair, waitingCount }: ScreensProps) {
+export default function Screens({ focusConfigId = null, groups, configurations, screens, isSuperAdmin, loading, onChanged, now, onPair, waitingCount, onBroadcast, onOpenScreen }: ScreensProps) {
   const { toast, confirm } = useFeedback();
 
   const [searchQuery, setSearchQuery] = useState('');
@@ -50,8 +57,9 @@ export default function Screens({ groups, configurations, screens, isSuperAdmin,
   const library = useLibrary();
   const accounts = useAccounts(isSuperAdmin);
 
-  const [selectedGroupId, setSelectedGroupId] = useState<string | null>(null);
-  const [selectedConfigId, setSelectedConfigId] = useState<string | null>(null);
+  const [selectedGroupId, setSelectedGroupId] = useState<string | null>(() => configurations.find(c => c.id === focusConfigId)?.group_id ?? null);
+  const [selectedConfigId, setSelectedConfigId] = useState<string | null>(focusConfigId);
+  const [creatingWall, setCreatingWall] = useState(false);
   const [newConfigName, setNewConfigName] = useState('');
   const [renaming, setRenaming] = useState<string | null>(null);
   const [newConfigFormat, setNewConfigFormat] = useState('1x1');
@@ -84,10 +92,17 @@ export default function Screens({ groups, configurations, screens, isSuperAdmin,
 
   /* ------------------------------ Images ------------------------------ */
 
-  const uploadRestaurantImage = async (file: File, prefix: string) => {
-    const ext = file.name.split('.').pop();
+  const uploadRestaurantImage = async (original: File, prefix: string) => {
+    // Photo de téléphone (5-10 Mo) réduite à 1600 px : cartes rapides à afficher, même en 4G.
+    let file = original;
+    try {
+      file = (await prepareImage(original, 1600)).file;
+    } catch {
+      /* format inconnu : envoi tel quel */
+    }
+    const ext = file.name.split('.').pop() || 'jpg';
     const path = `${prefix}-${Date.now()}.${ext}`;
-    must(await sbClient.storage.from('medias').upload(path, file, { upsert: true }));
+    must(await sbClient.storage.from('medias').upload(path, file, { upsert: true, contentType: file.type || undefined }));
     return sbClient.storage.from('medias').getPublicUrl(path).data.publicUrl;
   };
 
@@ -152,11 +167,13 @@ export default function Screens({ groups, configurations, screens, isSuperAdmin,
 
   const createNewConfiguration = async () => {
     const name = newConfigName.trim();
-    if (!name || !selectedGroup) return;
+    if (!name || !selectedGroup || creatingWall) return;
+    setCreatingWall(true);
     const ok = await run(
       async () => must(await sbClient.from('configurations').insert([{ group_id: selectedGroup.id, name, format: newConfigFormat }])),
-      'Configuration créée',
+      'Mur créé',
     );
+    setCreatingWall(false);
     if (ok) setNewConfigName('');
   };
 
@@ -192,7 +209,7 @@ export default function Screens({ groups, configurations, screens, isSuperAdmin,
       must(await sbClient.from('screens_config').update(UNASSIGNED).eq('configuration_id', config.id));
       must(await sbClient.from('configurations').delete().eq('id', config.id));
       if (selectedConfigId === config.id) setSelectedConfigId(null);
-    }, 'Configuration supprimée');
+    }, 'Mur supprimé');
   };
 
   const deleteScreen = async (screenId: string) => {
@@ -320,6 +337,8 @@ export default function Screens({ groups, configurations, screens, isSuperAdmin,
           const playlist = parsePlaylist(s.video_url);
           const firstUrl = playlist[0] || '';
           const previewUrl = transformStorageUrl(firstUrl);
+          // Miniature de la médiathèque si elle existe : pas de vidéo lue en boucle par case (données mobiles).
+          const thumb = library.videos.find(v => v.url === firstUrl)?.thumbnail || '';
           const isMover = moving === s.id;
           slots.push(
             <button
@@ -334,19 +353,17 @@ export default function Screens({ groups, configurations, screens, isSuperAdmin,
                 moving && !isMover && 'ring-2 ring-dashed ring-white/40',
               )}
             >
-              {previewUrl && isImageUrl(previewUrl) ? (
-                <img src={previewUrl} alt="" loading="lazy" className="pointer-events-none absolute inset-0 h-full w-full object-cover opacity-50" />
+              {thumb || (previewUrl && isImageUrl(previewUrl)) ? (
+                <img src={thumb || previewUrl} alt="" loading="lazy" className="pointer-events-none absolute inset-0 h-full w-full object-cover opacity-50" />
               ) : previewUrl && (
                 <video
                   key={previewUrl}
-                  src={previewUrl}
+                  src={`${previewUrl}#t=5`}
                   muted
-                  autoPlay
-                  loop
                   playsInline
                   preload="metadata"
                   className="pointer-events-none absolute inset-0 h-full w-full object-cover opacity-0 transition-opacity duration-500"
-                  onLoadedData={e => (e.currentTarget.style.opacity = '0.5')}
+                  onSeeked={e => (e.currentTarget.style.opacity = '0.5')}
                 />
               )}
               <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/85 via-black/25 to-black/60" />
@@ -755,7 +772,7 @@ export default function Screens({ groups, configurations, screens, isSuperAdmin,
         leading={
           selectedConfig ? (
             <IconButton
-              label="Retour aux configurations"
+              label="Retour aux murs"
               variant="secondary"
               onClick={() => {
                 setSelectedConfigId(null);
@@ -806,7 +823,7 @@ export default function Screens({ groups, configurations, screens, isSuperAdmin,
                 }}
               >
                 <div className="flex flex-col gap-2 sm:flex-row">
-                  <Input value={newConfigName} onChange={e => setNewConfigName(e.target.value)} placeholder="Nouvelle configuration" className="h-11" />
+                  <Input value={newConfigName} onChange={e => setNewConfigName(e.target.value)} placeholder="Nouveau mur (ex. Comptoir)" className="h-11" />
                   <div className="flex gap-2">
                     <Select value={newConfigFormat} onChange={e => setNewConfigFormat(e.target.value)} aria-label="Format" className="w-28 [&_select]:h-11">
                       {FORMATS.map(f => (
@@ -815,14 +832,16 @@ export default function Screens({ groups, configurations, screens, isSuperAdmin,
                         </option>
                       ))}
                     </Select>
-                    <Button type="submit" disabled={!newConfigName.trim()} icon={<Plus className="h-5 w-5" />} className="h-11 w-11 px-0" aria-label="Créer" />
+                    <Button type="submit" loading={creatingWall} disabled={!newConfigName.trim()} icon={<Plus className="h-5 w-5" />} className="h-11 flex-1 sm:w-auto sm:flex-none">
+                      Créer
+                    </Button>
                   </div>
                 </div>
               </form>
             )}
 
             {groupConfigs.length === 0 ? (
-              <EmptyState icon={<LayoutGrid className="h-6 w-6" />} title="Aucune configuration" />
+              <EmptyState icon={<LayoutGrid className="h-6 w-6" />} title="Aucun mur" text={isSuperAdmin ? 'Créez le premier mur de ce restaurant ci-dessus.' : undefined} />
             ) : (
               <ul className="space-y-2">
                 {groupConfigs.map(config => {
@@ -888,6 +907,9 @@ export default function Screens({ groups, configurations, screens, isSuperAdmin,
               )}
             </div>
             {renderConfigGrid(selectedConfig)}
+            <Button block variant="soft" icon={<Rocket className="h-4.5 w-4.5" />} onClick={() => onBroadcast(selectedConfig.id)}>
+              Diffuser sur ce mur
+            </Button>
             <WeekCalendar config={selectedConfig} group={selectedGroup} screens={screens.filter(scr => scr.configuration_id === selectedConfig.id)} />
           </div>
         )}
@@ -915,6 +937,17 @@ export default function Screens({ groups, configurations, screens, isSuperAdmin,
                   <span className="flex-1 text-sm font-bold text-ink">TV montée à l’envers</span>
                   <Switch label="TV montée à l’envers" checked={s.rotation === 180} disabled={!modern} onChange={v => setUpsideDown(s, v)} />
                 </div>
+                {onOpenScreen && (
+                  <button
+                    type="button"
+                    onClick={() => onOpenScreen(s.id)}
+                    className="flex w-full items-center gap-3 rounded-2xl border border-line bg-white p-3.5 text-left transition hover:border-brand/40"
+                  >
+                    <Stethoscope className="h-5 w-5 text-brand" />
+                    <span className="flex-1 text-sm font-bold text-ink">Voyants et commandes</span>
+                    <ChevronRight className="h-4.5 w-4.5 text-muted" />
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => {
@@ -938,6 +971,7 @@ export default function Screens({ groups, configurations, screens, isSuperAdmin,
                   <span className="flex-1 text-sm font-bold text-red-700">Retirer du mur</span>
                 </button>
                 {!modern && <p className="px-1 pt-1 text-xs text-muted">Identifier et retourner l’image : lecteur 1.5 requis.</p>}
+                {modern && !online(s) && <p className="px-1 pt-1 text-xs text-muted">Identifier : l’écran doit être en ligne.</p>}
               </div>
             )}
           </Modal>
