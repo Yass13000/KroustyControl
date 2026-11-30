@@ -378,23 +378,7 @@ export function diagnose({ screens, configurations, groups, videos, media, now, 
     } else seen.set(key, s.id);
   }
 
-  // --- Murs incomplets ---
-  for (const c of configurations) {
-    const { rows, cols } = parseFormat(c.format);
-    const inside = screens.filter(s => s.configuration_id === c.id && s.pos_x < cols && s.pos_y < rows);
-    const missing = rows * cols - new Set(inside.map(s => `${s.pos_x}:${s.pos_y}`)).size;
-    if (missing > 0 && inside.length > 0) {
-      const g = groupById.get(c.group_id);
-      add({
-        kind: 'empty_slots',
-        severity: 'warning',
-        configId: c.id,
-        groupId: c.group_id,
-        title: `Mur incomplet · ${missing} case${missing > 1 ? 's' : ''} vide${missing > 1 ? 's' : ''}`,
-        detail: `${g?.name || ''} · ${c.name} (${c.format})`,
-      });
-    }
-  }
+  // Places vides dans un mur : souvent voulu (ex. 2 écrans sur une grille de 4), ce n'est pas une alerte.
 
   // --- Horaires : le lecteur (1.2+) applique ceux de l'écran ; ils doivent suivre ceux du restaurant ---
   for (const g of groups) {
