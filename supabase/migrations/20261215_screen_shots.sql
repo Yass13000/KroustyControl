@@ -32,6 +32,18 @@ drop policy if exists "TV ajoute sa capture" on public.screen_shots;
 create policy "TV ajoute sa capture" on public.screen_shots
   for insert to anon with check (true);
 
+-- L'app (compte connecté) lit et efface les captures des écrans qu'elle voit déjà :
+-- l'administrateur voit tout, un client seulement ses écrans (règles de screens_config).
+drop policy if exists "App lit les captures" on public.screen_shots;
+create policy "App lit les captures" on public.screen_shots
+  for select to authenticated
+  using (public.is_admin() or exists (select 1 from public.screens_config sc where sc.id = screen_shots.screen_id));
+
+drop policy if exists "App efface les captures" on public.screen_shots;
+create policy "App efface les captures" on public.screen_shots
+  for delete to authenticated
+  using (public.is_admin() or exists (select 1 from public.screens_config sc where sc.id = screen_shots.screen_id));
+
 -- Ménage automatique : rien ne reste plus de 10 minutes.
 create or replace function public.screen_shots_cleanup() returns trigger
 language plpgsql security definer set search_path = public as $$
