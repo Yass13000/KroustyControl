@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import type { User } from '@supabase/supabase-js';
 import { AlertCircle, Clapperboard, House, Moon, Rocket, Stethoscope, Eye, EyeOff, Lock, LogOut, Mail, MonitorPlay, RefreshCw, Sparkles, WifiOff, X } from 'lucide-react';
 import { sbAuth } from './lib/supabase';
@@ -46,6 +46,45 @@ let pendingPairCode: string | null = (() => {
 const SPLASH_MIN_MS = 3500;
 const SPLASH_FADE_MS = 550;
 
+/**
+ * Le téléphone ferme souvent l'app en arrière-plan : au retour, elle repartait de zéro
+ * (animation d'ouverture, puis l'accueil). Utilisée il y a moins de 30 min, elle reprend
+ * là où on était, sans animation.
+ */
+const RESUME_MS = 30 * 60_000;
+const TABS: Tab[] = ['dashboard', 'accueil', 'appareils', 'bibliotheque', 'maintenance'];
+const memory = {
+  get: (k: string) => {
+    try {
+      return localStorage.getItem(`synk.app.${k}`);
+    } catch {
+      return null;
+    }
+  },
+  set: (k: string, v: string) => {
+    try {
+      localStorage.setItem(`synk.app.${k}`, v);
+    } catch {
+      /* stockage indisponible : l'app repart simplement de l'accueil */
+    }
+  },
+};
+const resumed = Date.now() - Number(memory.get('seen') || 0) < RESUME_MS;
+const savedTab = (() => {
+  const t = memory.get('tab') as Tab | null;
+  return resumed && t && TABS.includes(t) ? t : 'dashboard';
+})();
+// Dernière utilisation : notée en continu tant que l'app est à l'écran, et en la quittant.
+const markSeen = () => {
+  memory.set('seen', String(Date.now()));
+  memory.set('scroll', String(Math.round(window.scrollY)));
+};
+const savedScroll = resumed ? Number(memory.get('scroll')) || 0 : 0;
+markSeen();
+window.setInterval(() => !document.hidden && markSeen(), 20_000);
+document.addEventListener('visibilitychange', markSeen);
+window.addEventListener('pagehide', markSeen);
+
 export default function App() {
   return (
     <FeedbackProvider>
@@ -57,8 +96,9 @@ export default function App() {
 function Root() {
   const [currentUser, setCurrentUser] = useState<User | null>(null);
   const [authLoading, setAuthLoading] = useState(true);
-  const [minSplashDone, setMinSplashDone] = useState(false);
-  const [splashPhase, setSplashPhase] = useState<'visible' | 'leaving' | 'gone'>('visible');
+  // Reprise après une fermeture par le téléphone : pas d'animation d'ouverture.
+  const [minSplashDone, setMinSplashDone] = useState(resumed);
+  const [splashPhase, setSplashPhase] = useState<'visible' | 'leaving' | 'gone'>(resumed ? 'gone' : 'visible');
 
   // Session utilisateur
   useEffect(() => {
@@ -196,8 +236,17 @@ export function Main({ user }: { user: User }) {
   const fleet = useFleetData(user);
   const now = useNow(15000);
 
-  // À chaque ouverture de l'app : le tableau de bord.
-  const [activeTab, setActiveTab] = useState<Tab>('dashboard');
+  // Ouverture : le tableau de bord ; reprise (app fermée par le téléphone) : la page où l'on était.
+  const [activeTab, setActiveTab] = useState<Tab>(savedTab);
+  useEffect(() => memory.set('tab', activeTab), [activeTab]);
+  // Reprise : on retrouve aussi l'endroit de la page, une fois les données arrivées.
+  const pendingScroll = useRef(savedScroll);
+  useEffect(() => {
+    if (fleet.loading || !pendingScroll.current) return;
+    const y = pendingScroll.current;
+    pendingScroll.current = 0;
+    requestAnimationFrame(() => window.scrollTo({ top: y }));
+  }, [fleet.loading]);
   // Ce que la page d'arrivée doit ouvrir (raccourcis entre pages) ; vidé à chaque changement d'onglet.
   const [focus, setFocus] = useState<Focus | null>(null);
   const go = (tab: Tab, target: Focus | null = null) => {
