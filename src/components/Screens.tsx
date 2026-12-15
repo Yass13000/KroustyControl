@@ -2,7 +2,7 @@ import { useMemo, useState, type ChangeEvent } from 'react';
 import { ArrowLeftRight, Camera, Check, ChevronLeft, Pencil, ChevronRight, Film, FlipVertical2, Hourglass, ImagePlus, LayoutGrid, Monitor, MonitorPlay, Plus, Rocket, ScanEye, Search, Stethoscope, Store, Trash2, Unplug, UserRound, QrCode, X } from 'lucide-react';
 import { sbClient } from '../lib/supabase';
 import { errorMessage, must, mustAll, sendScreenCommand, useAccounts, useLibrary } from '../lib/data';
-import { supports } from '../lib/playerRelease';
+import { isWebPlayer, supports } from '../lib/playerRelease';
 import WeekCalendar from './WeekCalendar';
 import { refreshWallSchedule } from '../lib/pairing';
 import { prepareImage } from '../lib/image';
@@ -275,6 +275,10 @@ export default function Screens({ focusConfigId = null, groups, configurations, 
   const setUpsideDown = (s: AppScreen, on: boolean) =>
     run(async () => must(await sbClient.from('screens_config').update({ rotation: on ? 180 : 0 }).eq('id', s.id)), on ? 'Image retournée' : 'Image remise à l’endroit');
 
+  /** Lecteur web : quart de tour pour un écran accroché en portrait dont l'appareil sort du paysage. */
+  const setRotation = (s: AppScreen, r: number) =>
+    run(async () => must(await sbClient.from('screens_config').update({ rotation: r }).eq('id', s.id)), r ? `Image tournée de ${r}°` : 'Image remise à l’endroit');
+
   const identify = (s: AppScreen) => run(() => sendScreenCommand([s.id], 'identify'), 'Le nom s’affiche sur la TV');
 
   const submitAssign = async (screenId: string) => {
@@ -376,9 +380,9 @@ export default function Screens({ focusConfigId = null, groups, configurations, 
                 <div className="flex items-start justify-between">
                   <StatusDot online={online(s)} sleeping={s.power_state === 'sleep'} className="mt-1" />
                   <span className="flex items-center gap-1">
-                    {s.rotation === 180 && (
-                      <span className="rounded-md bg-white/15 px-1.5 py-0.5 text-[10px] font-black text-white" title="Image retournée">
-                        180°
+                    {!!s.rotation && (
+                      <span className="rounded-md bg-white/15 px-1.5 py-0.5 text-[10px] font-black text-white" title="Image tournée">
+                        {s.rotation}°
                       </span>
                     )}
                     <span className="rounded-md bg-white/15 px-1.5 py-0.5 text-[10px] font-black text-white/80">{slot}</span>
@@ -937,11 +941,32 @@ export default function Screens({ focusConfigId = null, groups, configurations, 
                   <ScanEye className="h-5 w-5 text-brand" />
                   <span className="flex-1 text-sm font-bold text-ink">Identifier sur la TV</span>
                 </button>
-                <div className={cn('flex items-center gap-3 rounded-2xl border border-line bg-white p-3.5', !modern && 'opacity-50')}>
-                  <FlipVertical2 className="h-5 w-5 text-brand" />
-                  <span className="flex-1 text-sm font-bold text-ink">TV montée à l’envers</span>
-                  <Switch label="TV montée à l’envers" checked={s.rotation === 180} disabled={!modern} onChange={v => setUpsideDown(s, v)} />
-                </div>
+                {isWebPlayer(s) ? (
+                  // Lecteur web : l'affichage peut aussi tourner d'un quart de tour (écran en portrait, image en paysage).
+                  <div className="space-y-2.5 rounded-2xl border border-line bg-white p-3.5">
+                    <span className="flex items-center gap-3 text-sm font-bold text-ink">
+                      <FlipVertical2 className="h-5 w-5 text-brand" />
+                      Sens de l’image
+                    </span>
+                    <Segmented
+                      size="sm"
+                      value={String(s.rotation || 0)}
+                      onChange={v => setRotation(s, Number(v))}
+                      options={[
+                        { value: '0', label: 'Normal' },
+                        { value: '90', label: '90°', title: 'Quart de tour vers la droite' },
+                        { value: '180', label: '180°', title: 'À l’envers' },
+                        { value: '270', label: '270°', title: 'Quart de tour vers la gauche' },
+                      ]}
+                    />
+                  </div>
+                ) : (
+                  <div className={cn('flex items-center gap-3 rounded-2xl border border-line bg-white p-3.5', !modern && 'opacity-50')}>
+                    <FlipVertical2 className="h-5 w-5 text-brand" />
+                    <span className="flex-1 text-sm font-bold text-ink">TV montée à l’envers</span>
+                    <Switch label="TV montée à l’envers" checked={s.rotation === 180} disabled={!modern} onChange={v => setUpsideDown(s, v)} />
+                  </div>
+                )}
                 {onOpenScreen && (
                   <button
                     type="button"

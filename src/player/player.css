@@ -5,11 +5,15 @@ body { color: #fff; font-family: -apple-system, 'Segoe UI', Roboto, Helvetica, A
 #synk { position: fixed; top: 0; right: 0; bottom: 0; left: 0; overflow: hidden; background: #000; }
 
 /* ---------- Lecture ---------- */
-.stage { position: absolute; left: 0; top: 0; width: 100vw; height: 100vh; overflow: hidden; }
+.stage { position: absolute; left: 0; top: 0; width: 100%; height: 100%; overflow: hidden; }
 .layer { position: absolute; top: 0; right: 0; bottom: 0; left: 0; opacity: 0; transition: opacity 0.35s linear; }
 .layer.on { opacity: 1; }
 .layer video, .layer img { width: 100%; height: 100%; object-fit: fill; display: block; background: #000; }
 .flipped { transform: rotate(180deg); }
+/* Écran accroché en portrait, image de l'appareil en paysage : tout l'affichage tourne d'un quart de tour. */
+#synk.rot90, #synk.rot270 { top: 50%; left: 50%; right: auto; bottom: auto; width: 100vh; height: 100vw; }
+#synk.rot90 { transform: translate(-50%, -50%) rotate(90deg); }
+#synk.rot270 { transform: translate(-50%, -50%) rotate(-90deg); }
 
 /* ---------- Messages (chargement, veille) ---------- */
 .notice { position: absolute; top: 0; right: 0; bottom: 0; left: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; background: #000; z-index: 20; }
@@ -18,7 +22,7 @@ body { color: #fff; font-family: -apple-system, 'Segoe UI', Roboto, Helvetica, A
 
 /* ---------- Logo ---------- */
 .logo { width: 34vmin; height: auto; }
-.logo-small { position: absolute; left: 6vw; top: 7vh; width: 24vmin; z-index: 31; }
+.logo-small { position: absolute; left: 6%; top: 7%; width: 24vmin; z-index: 31; }
 
 /* ---------- Connexion par QR code ---------- */
 .pair { position: absolute; top: 0; right: 0; bottom: 0; left: 0; display: flex; align-items: center; justify-content: center; background: #000; z-index: 30; }
@@ -44,6 +48,9 @@ body { color: #fff; font-family: -apple-system, 'Segoe UI', Roboto, Helvetica, A
 .pair .done b { font-size: 6.4vmin; }
 .pair .done small { font-size: 3vmin; color: #9a9aa0; }
 @media (orientation: portrait) { .pair { flex-direction: column-reverse; } .pair .qr { margin: 0 0 8vmin; } .pair .col { align-items: center; text-align: center; } }
+.rot90 .pair, .rot270 .pair { flex-direction: column-reverse; }
+.rot90 .pair .qr, .rot270 .pair .qr { margin: 0 0 8vmin; }
+.rot90 .pair .col, .rot270 .pair .col { align-items: center; text-align: center; }
 
 /* ---------- Identifier ---------- */
 .identify { position: absolute; top: 0; right: 0; bottom: 0; left: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; background: rgba(0,0,0,0.9); z-index: 40; }

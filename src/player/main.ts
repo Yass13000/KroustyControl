@@ -50,6 +50,8 @@ const store = {
     }
   },
 };
+// Dernier sens connu, dès l'ouverture (avant même la connexion ou le QR code).
+rotate(Number(store.get('rotation')) || 0);
 const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
 
 /* ------------------------------ Réseau ------------------------------ */
@@ -447,11 +449,26 @@ function layout(row: ScreenRow) {
   const cols = Math.max(1, row.total_cols || 1);
   const rows = Math.max(1, row.total_rows || 1);
   // Mur : chaque écran affiche sa part de l'image (pas de synchronisation entre écrans web).
-  stage.style.width = `${cols * 100}vw`;
-  stage.style.height = `${rows * 100}vh`;
+  // En % de l'écran (et non en vw/vh) : reste juste quand l'affichage est tourné d'un quart de tour.
+  stage.style.width = `${cols * 100}%`;
+  stage.style.height = `${rows * 100}%`;
   // Écran seul (mur « Séparé » compris) : image entière, quelle que soit sa place dans la grille.
-  stage.style.transform = cols * rows > 1 ? `translate(${-(row.pos_x || 0) * 100}vw, ${-(row.pos_y || 0) * 100}vh)` : 'none';
-  app.classList.toggle('flipped', row.rotation === 180);
+  stage.style.transform =
+    cols * rows > 1 ? `translate(${(-(row.pos_x || 0) / cols) * 100}%, ${(-(row.pos_y || 0) / rows) * 100}%)` : 'none';
+  rotate(row.rotation);
+}
+
+/**
+ * Sens de l'affichage. 90° et 270° : écran accroché en portrait alors que l'appareil
+ * (box, écran pro) sort une image en paysage qu'on ne peut pas tourner dans ses réglages.
+ * Mémorisé pour que l'écran démarre déjà dans le bon sens.
+ */
+function rotate(value: number | null | undefined) {
+  const r = value === 90 || value === 180 || value === 270 ? value : 0;
+  app.classList.toggle('flipped', r === 180);
+  app.classList.toggle('rot90', r === 90);
+  app.classList.toggle('rot270', r === 270);
+  store.set('rotation', String(r));
 }
 
 function identify(id: string, row: ScreenRow | null) {

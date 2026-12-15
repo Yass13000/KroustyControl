@@ -1174,7 +1174,7 @@ export default function Maintenance({ focusScreenId = null, groups, configuratio
                   danger={avail.percent < 95}
                 />
               )}
-              <Row label="Lecteur" value={`${s.player_version || 'ancien lecteur'}${s.rotation ? ` · image retournée ${s.rotation}°` : ''}`} />
+              <Row label="Lecteur" value={`${s.player_version || 'ancien lecteur'}${s.rotation ? ` · image tournée de ${s.rotation}°` : ''}`} />
               {s.device_model && <Row label="Appareil" value={s.device_model} />}
               {s.booted_at && <Row label="Démarré" value={timeAgo(s.booted_at, now)} />}
               <Row label="Compte" value={owner} />
