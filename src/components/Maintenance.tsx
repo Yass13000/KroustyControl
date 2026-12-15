@@ -55,6 +55,7 @@ import {
 } from '../lib/diagnostics';
 import type { AppScreen, Configuration, Group, ScreenCommand, ScreenEvent } from '../lib/types';
 import PlayerUpdates from './PlayerUpdates';
+import ScreenShots from './ScreenShots';
 import { ControlCenter, HealthTiles, ScreenStrip, controlTiles } from './ControlCenter';
 import { healthLights, healthOf } from '../lib/health';
 import { supports } from '../lib/playerRelease';
@@ -108,6 +109,8 @@ export default function Maintenance({ focusScreenId = null, groups, configuratio
   const [tileFilter, setTileFilter] = useState<string | null>(null);
   // Restaurant sélectionné dans la liste des écrans (null = tous ; '' = non assignés).
   const [groupFilter, setGroupFilter] = useState<string | null>(null);
+  // Restaurant dont on prend les captures d'écran (null = fenêtre fermée).
+  const [shotGroup, setShotGroup] = useState<string | null>(null);
   const [fixing, setFixing] = useState<string | null>(null);
   const [log, setLog] = useState<LogEvent[]>([]);
 
@@ -690,13 +693,20 @@ export default function Maintenance({ focusScreenId = null, groups, configuratio
           ) : (
             screenSections.map(section => (
               <section key={section.id ?? 'none'} className="space-y-2">
-                {groupFilter === null && (
-                  <h3 className="flex items-center gap-2 px-1 pt-1 text-sm font-extrabold text-ink">
-                    <Store className="h-4 w-4 text-brand" />
-                    {section.label}
-                    <span className="font-semibold text-muted">· {section.screens.length}</span>
-                  </h3>
-                )}
+                <div className="flex items-center gap-2 px-1 pt-1">
+                  {groupFilter === null && (
+                    <h3 className="flex min-w-0 flex-1 items-center gap-2 text-sm font-extrabold text-ink">
+                      <Store className="h-4 w-4 flex-shrink-0 text-brand" />
+                      <span className="truncate">{section.label}</span>
+                      <span className="font-semibold text-muted">· {section.screens.length}</span>
+                    </h3>
+                  )}
+                  {section.id && (
+                    <Button size="sm" variant="secondary" className="ml-auto" onClick={() => setShotGroup(section.id)}>
+                      Captures
+                    </Button>
+                  )}
+                </div>
                 <ul className="card grid overflow-hidden lg:grid-cols-2 [&>li]:border-b [&>li]:border-sand lg:[&>li:nth-child(odd)]:border-r">
                   {section.screens.map(s => {
                     const { config, group } = placeOf(s);
@@ -728,6 +738,16 @@ export default function Maintenance({ focusScreenId = null, groups, configuratio
           )}
         </div>
       )}
+
+      {/* --- Captures d'écran simultanées d'un restaurant (effacées à la fermeture) --- */}
+      <ScreenShots
+        open={shotGroup !== null}
+        onClose={() => setShotGroup(null)}
+        title={shotGroup ? groupById.get(shotGroup)?.name || 'Restaurant' : ''}
+        screens={shotGroup ? screens.filter(scr => groupIdOf(scr) === shotGroup) : []}
+        configurations={configurations}
+        now={now}
+      />
 
       {/* --- Mises à jour des lecteurs --- */}
       {tab === 'players' && <PlayerUpdates screens={screens} groups={groups} configurations={configurations} now={now} onChanged={onChanged} />}

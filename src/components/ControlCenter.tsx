@@ -93,7 +93,7 @@ export function controlTiles({
 
   // 1. En ligne
   // Hors ligne restaurant fermé = TV éteinte la nuit : ne colore pas la tuile.
-  const offline = byKinds(['offline_open', 'never_seen']);
+  const offline = byKinds(['offline_open', 'no_wake', 'never_seen']);
   // 2. Réseau
   const net = byKinds(['weak_network', 'unstable']);
   const netIds = screensOf(net);
@@ -115,7 +115,7 @@ export function controlTiles({
   const latest = Math.max(0, ...android.map(s => screenVersionCode(s) ?? 0));
   const upToDate = android.filter(s => (screenVersionCode(s) ?? 0) >= latest).length;
   // 7. Veille
-  const sleepIssues = byKinds(['sleep_while_open', 'awake_while_closed', 'scheduler_down']);
+  const sleepIssues = byKinds(['sleep_while_open', 'awake_while_closed', 'no_wake', 'lit_at_night', 'scheduler_down']);
   const eligible = screens.filter(s => supports(s, 'power'));
   const turnsOff = eligible.filter(s => s.screen_off).length;
   // 8. Appareils

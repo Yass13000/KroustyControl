@@ -1,6 +1,6 @@
 // Moteur de diagnostic du parc : analyse les données et liste les problèmes, classés par gravité.
 import { healthLights, healthOf, networkLight, stabilityLight } from './health';
-import { isWebPlayer, screenVersionCode } from './playerRelease';
+import { isWebPlayer, screenVersionCode, supports } from './playerRelease';
 import { IMAGE_SECONDS, ONLINE_THRESHOLD_MS, isGoogleDrive, isImageUrl, isOnline, parseFormat, parsePlaylist, timeAgo, transformStorageUrl } from './media';
 import type { AppScreen, Configuration, Group, ScreenEvent, VideoFile } from './types';
 import { assess, wallTarget, type VideoAnalysis } from './videoAnalysis';
@@ -31,6 +31,8 @@ export type IssueKind =
   | 'schedule_mismatch'
   | 'sleep_while_open'
   | 'awake_while_closed'
+  | 'no_wake'
+  | 'lit_at_night'
   | 'scheduler_down'
   | 'weak_network'
   | 'device_health'
@@ -143,6 +145,8 @@ export const ADVICE: Record<IssueKind, string> = {
   schedule_mismatch: 'Toucher « Appliquer » pour donner aux écrans les horaires du restaurant.',
   sleep_while_open: 'Vérifier les horaires du restaurant et de l’écran.',
   awake_while_closed: 'Rien à faire : l’écran passera en veille au prochain contrôle.',
+  no_wake: 'Allumer la TV à la main. Avec le lecteur 1.18, elle se rallume seule à l’ouverture.',
+  lit_at_night: 'Ouvrir l’écran, toucher « Autoriser » dans « La nuit », puis « Activer » sur la TV.',
   scheduler_down: 'La programmation ne tourne plus : vérifier la tâche pg_cron dans Supabase.',
   weak_network: 'Rapprocher la box, passer en Wi-Fi 5 GHz ou brancher un câble réseau.',
   device_health: 'Vider le cache de la TV, ou l’aérer si elle chauffe.',
@@ -189,6 +193,15 @@ export function diagnose({ screens, configurations, groups, videos, media, now, 
         if (since > 7 * 24 * 3600 * 1000) {
           add({ kind: 'stale_device', severity: 'info', screenId: s.id, title: 'Appareil inactif', detail: `En attente, dernier signal ${timeAgo(s.last_ping, now)}` });
         }
+      } else if (isOpenAt(group, date) && s.power_state === 'sleep') {
+        // Endormie la nuit et jamais revenue : la TV ne s'est pas rallumée à l'ouverture.
+        add({
+          kind: 'no_wake',
+          severity: 'critical',
+          screenId: s.id,
+          title: 'Pas rallumé à l’ouverture',
+          detail: `${where} · ${timeAgo(s.last_ping, now)}`,
+        });
       } else if (isOpenAt(group, date)) {
         add({
           kind: 'offline_open',
@@ -290,6 +303,11 @@ export function diagnose({ screens, configurations, groups, videos, media, now, 
       } else if (s.power_state === 'on' && !open && hhmm(s.opening_time) === hhmm(group?.open_time) && hhmm(s.closing_time) === hhmm(group?.close_time)) {
         add({ kind: 'awake_while_closed', severity: 'info', screenId: s.id, title: 'Allumé hors horaires', detail: `${where} · mise en veille au prochain contrôle` });
       }
+    }
+
+    // Sans l'autorisation d'éteindre, l'écran reste noir mais éclairé toute la nuit.
+    if (online && config && s.screen_off === false && supports(s, 'power')) {
+      add({ kind: 'lit_at_night', severity: 'warning', screenId: s.id, title: 'Reste éclairé la nuit', detail: `${where} · extinction pas autorisée` });
     }
 
     // --- Lecteur ---
