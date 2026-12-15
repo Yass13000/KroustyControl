@@ -71,13 +71,15 @@ export const healthOf = (s: AppScreen): ScreenHealth | null => (s.health && type
 export const wifiBars = (rssi?: number) => (rssi === undefined ? 0 : rssi >= -55 ? 4 : rssi >= -65 ? 3 : rssi >= -73 ? 2 : rssi >= -80 ? 1 : 0);
 
 export function networkLight(h: ScreenHealth): Light {
-  if (h.net === 'eth') return { key: 'net', label: 'Connexion', value: 'Câble', tone: h.valid === false ? 'bad' : 'ok' };
+  // `valid` (contrôle d'internet par Android) n'est pas fiable : relevé juste après le démarrage,
+  // il vaut souvent faux alors que la TV joint SYNK sans problème. On ne s'en sert plus pour alerter.
+  if (h.net === 'eth') return { key: 'net', label: 'Connexion', value: 'Câble', tone: 'ok' };
   if (h.net === 'none') return { key: 'net', label: 'Connexion', value: 'Aucune', tone: 'bad' };
   if (h.net === 'wifi') {
     const bars = wifiBars(h.rssi);
     const quality = ['Très faible', 'Faible', 'Moyen', 'Bon', 'Excellent'][bars];
     const extra = [h.rssi !== undefined ? `${h.rssi} dBm` : '', h.ghz ? `${h.ghz} GHz` : '', h.link ? `${h.link} Mb/s` : ''].filter(Boolean).join(' · ');
-    return { key: 'net', label: 'Wi-Fi', value: `${quality}${extra ? ` · ${extra}` : ''}`, tone: h.valid === false || bars <= 0 ? 'bad' : bars === 1 ? 'warn' : 'ok' };
+    return { key: 'net', label: 'Wi-Fi', value: `${quality}${extra ? ` · ${extra}` : ''}`, tone: bars <= 0 ? 'bad' : bars === 1 ? 'warn' : 'ok' };
   }
   return { key: 'net', label: 'Connexion', value: h.net === 'cell' ? 'Mobile' : 'Autre', tone: 'ok' };
 }
