@@ -50,6 +50,10 @@ export interface ScreenHealth {
   ntp?: number;
   /** SYNK est l'application d'accueil de la TV (lecteur 1.12+) */
   home?: boolean;
+  /** La TV relance SYNK toute seule après une coupure : accueil ou autorisation Android (lecteur 1.17+) */
+  boot?: boolean;
+  /** Plus long gel en début de boucle depuis le relevé précédent, en ms (lecteur 1.17+) */
+  loop?: number;
 }
 
 export type Tone = 'ok' | 'warn' | 'bad' | 'off';
@@ -133,7 +137,16 @@ export function healthLights(h: ScreenHealth): Light[] {
     lights.push({ key: 'up', label: 'TV allumée depuis', value: d > 0 ? `${d} j ${hrs} h` : hrs > 0 ? `${hrs} h ${h.up % 60} min` : `${h.up} min`, tone: 'ok' });
   }
   if (h.home !== undefined) {
-    lights.push({ key: 'home', label: 'Écran d’accueil', value: h.home ? 'SYNK · démarre seul' : 'Pas encore SYNK', tone: h.home ? 'ok' : 'warn' });
+    const auto = h.home || h.boot === true;
+    lights.push({
+      key: 'home',
+      label: 'Après une coupure',
+      value: h.home ? 'SYNK démarre seul' : auto ? 'SYNK se relance seul' : 'À relancer à la main',
+      tone: auto ? 'ok' : 'warn',
+    });
+  }
+  if (h.loop !== undefined && h.play !== 'sleep') {
+    lights.push({ key: 'loop', label: 'Boucle', value: h.loop < 150 ? 'Fluide' : `Arrêt de ${(h.loop / 1000).toFixed(1).replace('.', ',')} s`, tone: h.loop >= 400 ? 'bad' : h.loop >= 150 ? 'warn' : 'ok' });
   }
   if (h.res) lights.push({ key: 'res', label: 'Affichage', value: `${h.res}${h.os ? ` · Android API ${h.os}` : ''}`, tone: 'ok' });
   return lights;

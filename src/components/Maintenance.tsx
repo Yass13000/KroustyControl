@@ -1056,7 +1056,7 @@ export default function Maintenance({ focusScreenId = null, groups, configuratio
               Vider le cache
             </Button>
             {/* Lecteur 1.12+ : SYNK comme application d'accueil de la TV */}
-            {supports(s, 'home') && healthOf(s)?.home === false && (
+            {supports(s, 'home') && healthOf(s)?.home === false && healthOf(s)?.boot !== true && (
               <div className="col-span-2 flex items-center gap-3 rounded-2xl border border-line bg-white p-3">
                 <House className="h-5 w-5 flex-shrink-0 text-brand" />
                 <span className="min-w-0 flex-1">
