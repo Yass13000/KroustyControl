@@ -774,8 +774,8 @@ export default function Broadcast({
                   leading={<Search className="h-4.5 w-4.5" />}
                   aria-label="Rechercher un restaurant"
                 />
-                <div className="flex items-center gap-2">
-                  <div className="no-scrollbar min-w-0 flex-1 overflow-x-auto">
+                <div className="flex flex-wrap items-center justify-end gap-x-2 gap-y-1">
+                  <div className="no-scrollbar w-full min-w-0 overflow-x-auto sm:w-auto sm:flex-1">
                     <Segmented
                       size="sm"
                       value={formatFilter}
@@ -799,7 +799,7 @@ export default function Broadcast({
                 {filteredConfigs.length === 0 ? (
                   <p className="rounded-2xl bg-cream px-4 py-6 text-center text-sm text-muted">Aucun résultat</p>
                 ) : (
-                  <div className="grid max-h-[45vh] grid-cols-1 gap-2 overflow-y-auto pr-1 sm:grid-cols-2 md:grid-cols-3">
+                  <div className="grid grid-cols-1 gap-2 sm:max-h-[45vh] sm:grid-cols-2 sm:overflow-y-auto sm:pr-1 md:grid-cols-3">
                     {filteredConfigs.map(config => {
                       const checked = !!selectedConfigs[config.id];
                       const inConfig = screens.filter(s => s.configuration_id === config.id);
