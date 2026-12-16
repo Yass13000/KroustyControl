@@ -533,7 +533,8 @@ export function diagnose({ screens, configurations, groups, videos, media, now, 
 export const shortUrl = (url: string) => {
   try {
     const u = new URL(url);
-    return `${u.hostname.replace(/^www\./, '')}/…${decodeURIComponent(u.pathname.split('/').pop() || '').slice(-28)}`;
+    // Nom du fichier seulement : le service de stockage n'apparaît pas à l'écran.
+    return decodeURIComponent(u.pathname.split('/').pop() || '').replace(/^\d{10,}-/, '').slice(-40) || 'Média';
   } catch {
     return url.slice(0, 40);
   }

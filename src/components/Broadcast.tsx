@@ -491,7 +491,7 @@ export default function Broadcast({
             {playlist.map((url, idx) => (
               <li key={`${url}-${idx}`} className="flex items-center gap-2 rounded-xl border border-sand bg-cream/70 py-1.5 pl-2 pr-1">
                 <span className="flex h-7 w-7 flex-shrink-0 items-center justify-center rounded-lg bg-brand text-xs font-black text-white">{idx + 1}</span>
-                <span className="min-w-0 flex-1 truncate text-sm font-semibold text-ink" title={url}>
+                <span className="min-w-0 flex-1 truncate text-sm font-semibold text-ink">
                   {videoNameByUrl(url)}
                 </span>
                 <IconButton label="Monter" size="sm" disabled={idx === 0} onClick={() => moveInPlaylist(key, idx, -1)}>

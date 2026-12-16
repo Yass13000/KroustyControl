@@ -31,7 +31,7 @@ export async function connectUrl(): Promise<string> {
   const body = await res.json().catch(() => ({}));
   if (!res.ok || !body.url) {
     throw new Error(
-      body.error === 'forbidden' ? 'Réservé aux administrateurs' : body.error === 'unauthorized' ? 'Session expirée : se reconnecter' : `Impossible d’ouvrir Dropbox (${res.status})`,
+      body.error === 'forbidden' ? 'Réservé aux administrateurs' : body.error === 'unauthorized' ? 'Session expirée : se reconnecter' : `Connexion impossible (${res.status})`,
     );
   }
   return body.url;
@@ -49,7 +49,7 @@ export async function connectWithCode(code: string) {
     const detail = typeof body.detail === 'string' ? ` (${body.detail.slice(0, 160)})` : '';
     const message =
       body.error === 'invalid_client'
-        ? 'Dropbox refuse la clé ou le secret : vérifier DROPBOX_APP_KEY / DROPBOX_APP_SECRET dans Vercel, puis Redeploy'
+        ? 'Clé ou secret refusés : vérifier DROPBOX_APP_KEY / DROPBOX_APP_SECRET dans Vercel, puis Redeploy'
         : body.error === 'invalid_code'
           ? 'Code refusé ou déjà utilisé : refaire « Autoriser » et coller le nouveau code'
           : body.error === 'storage_failed'
@@ -77,10 +77,10 @@ async function getToken(): Promise<string> {
   }
   if (res.status === 404) throw new DropboxSetupError('Envoi disponible uniquement sur la version en ligne', 'offline');
   const body = await res.json().catch(() => ({}));
-  if (res.status === 503) throw new DropboxSetupError('Clés Dropbox à ajouter dans Vercel', 'not_configured');
-  if (res.status === 409) throw new DropboxSetupError('Dropbox à connecter', 'not_connected');
+  if (res.status === 503) throw new DropboxSetupError('Espace 1 pas encore configuré', 'not_configured');
+  if (res.status === 409) throw new DropboxSetupError('Espace 1 à connecter', 'not_connected');
   if (res.status === 403) throw new Error('Réservé aux administrateurs');
-  if (!res.ok) throw new Error(body.error === 'dropbox_auth' ? 'Accès Dropbox refusé : vérifier la configuration' : `Erreur ${res.status}`);
+  if (!res.ok) throw new Error(body.error === 'dropbox_auth' ? 'Accès à l’Espace 1 refusé : vérifier la configuration' : `Erreur ${res.status}`);
 
   cached = { token: body.access_token, expiresAt: Date.now() + body.expires_in * 1000 };
   return cached.token;
@@ -98,7 +98,7 @@ async function rpc<T>(endpoint: string, body: unknown): Promise<T> {
   });
   const text = await res.text();
   const data = text ? JSON.parse(text) : {};
-  if (!res.ok) throw Object.assign(new Error(data.error_summary || `Dropbox ${res.status}`), { data });
+  if (!res.ok) throw Object.assign(new Error(data.error_summary || `Espace 1 : erreur ${res.status}`), { data });
   return data as T;
 }
 
@@ -111,7 +111,7 @@ async function content<T>(endpoint: string, arg: unknown, chunk: Blob): Promise<
   });
   const text = await res.text();
   const data = text ? JSON.parse(text) : {};
-  if (!res.ok) throw new Error(data.error_summary || `Dropbox ${res.status}`);
+  if (!res.ok) throw new Error(data.error_summary || `Espace 1 : erreur ${res.status}`);
   return data as T;
 }
 
@@ -167,7 +167,7 @@ export async function uploadVideo(file: File, onProgress: (p: number) => void, s
     if (existing) url = existing;
     else url = (await rpc<{ links: { url: string }[] }>('sharing/list_shared_links', { path: meta.path_lower, direct_only: true })).links[0]?.url;
   }
-  if (!url) throw new Error('Lien Dropbox introuvable');
+  if (!url) throw new Error('Lien du fichier introuvable');
   return transformStorageUrl(url);
 }
 

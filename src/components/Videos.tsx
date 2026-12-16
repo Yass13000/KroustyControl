@@ -26,7 +26,8 @@ import {
   type VideoAnalysis,
 } from '../lib/videoAnalysis';
 import { formatDuration } from '../lib/diagnostics';
-import { DropboxSetupError, connectUrl, connectWithCode, spaceUsage, uploadVideo, type SetupState } from '../lib/dropbox';
+import { DropboxSetupError, connectUrl, connectWithCode, spaceUsage, type SetupState } from '../lib/dropbox';
+import { SPACE_LABEL, preferredSpace, setPreferredSpace, space2Ready, uploadMedia, type StorageSpace } from '../lib/storage';
 import { Button, EmptyState, Field, IconButton, Input, Modal, PageTitle, Segmented, Select, Spinner, cn, useFeedback } from './ui';
 
 interface VideosProps {
@@ -175,7 +176,11 @@ export default function Videos({ isSuperAdmin, startUpload = false, onPlayVideo,
   const [addVideoAlbumId, setAddVideoAlbumId] = useState<string | null>(null);
   const [newVideoName, setNewVideoName] = useState('');
   const [newVideoUrl, setNewVideoUrl] = useState('');
-  // Envoi direct d'un fichier vers Dropbox
+  // Espace de stockage des envois : l'admin choisit (mémorisé) ; les gérants restent sur l'Espace 1.
+  const [storagePick, setStoragePick] = useState<StorageSpace>(preferredSpace);
+  const storage: StorageSpace = isSuperAdmin ? storagePick : 'space1';
+  const [space2Ok, setSpace2Ok] = useState<boolean | null>(null);
+  // Envoi direct d'un fichier
   const [addMode, setAddMode] = useState<'file' | 'link'>('file');
   const [file, setFile] = useState<File | null>(null);
   const [fileAnalysis, setFileAnalysis] = useState<VideoAnalysis | null>(null);
@@ -296,7 +301,13 @@ export default function Videos({ isSuperAdmin, startUpload = false, onPlayVideo,
     setProgress(null);
   };
 
-  // À l'ouverture : espace Dropbox disponible (et détection d'un envoi non configuré).
+  // À l'ouverture (admin) : l'Espace 2 est-il configuré ?
+  useEffect(() => {
+    if (!addVideoAlbumId || !isSuperAdmin || space2Ok !== null) return;
+    space2Ready().then(setSpace2Ok);
+  }, [addVideoAlbumId, isSuperAdmin, space2Ok]);
+
+  // À l'ouverture : place disponible dans l'Espace 1 (et détection d'un envoi non configuré).
   const [setupCheck, setSetupCheck] = useState(0);
   useEffect(() => {
     if (!addVideoAlbumId) return;
@@ -308,16 +319,16 @@ export default function Videos({ isSuperAdmin, startUpload = false, onPlayVideo,
         if (err instanceof DropboxSetupError) {
           setUploadUnavailable({ message: err.message, state: err.state });
           // Dropbox à connecter : on reste sur « Fichier » pour proposer la connexion.
-          if (err.state !== 'not_connected') setAddMode('link');
+          if (err.state !== 'not_connected' && !isSuperAdmin) setAddMode('link');
         }
       });
     return () => {
       cancelled = true;
     };
-  }, [addVideoAlbumId, setupCheck]);
+  }, [addVideoAlbumId, setupCheck, isSuperAdmin]);
 
   const openDropboxAuthorize = async () => {
-    // Onglet ouvert tout de suite (sinon Safari le bloque comme pop-up), puis dirigé vers Dropbox.
+    // Onglet ouvert tout de suite (sinon Safari le bloque comme pop-up), puis dirigé vers la page d'autorisation.
     const tab = window.open('about:blank', '_blank');
     setConnectError(null);
     try {
@@ -337,7 +348,7 @@ export default function Videos({ isSuperAdmin, startUpload = false, onPlayVideo,
     try {
       await connectWithCode(connectCode);
       setConnectCode('');
-      toast('Dropbox connecté');
+      toast('Espace 1 connecté');
       setSetupCheck(n => n + 1);
     } catch (err) {
       setConnectError(errorMessage(err));
@@ -404,7 +415,7 @@ export default function Videos({ isSuperAdmin, startUpload = false, onPlayVideo,
       for (const [i, page] of pages.entries()) {
         if (controller.signal.aborted) throw new Error('Envoi annulé');
         setPdfStep(`Envoi page ${i + 1}/${pages.length}`);
-        const url = await uploadVideo(page.file, p => setProgress((i + p) / pages.length), controller.signal);
+        const url = await uploadMedia(storage, page.file, p => setProgress((i + p) / pages.length), controller.signal);
         const localUrl = URL.createObjectURL(page.file);
         try {
           await insertVideo(pages.length > 1 ? `${base} – page ${i + 1}` : base, url, megabytes(page.file.size), localUrl, {
@@ -440,7 +451,7 @@ export default function Videos({ isSuperAdmin, startUpload = false, onPlayVideo,
     abortRef.current = controller;
     const localUrl = URL.createObjectURL(file);
     try {
-      const url = await uploadVideo(file, setProgress, controller.signal);
+      const url = await uploadMedia(storage, file, setProgress, controller.signal);
       // L'analyse faite avant l'envoi est réutilisée : aucune requête de plus.
       if (fileAnalysis?.ok && !fileIsImage) writeCache({ ...readCache(), [url]: fileAnalysis });
       await insertVideo(name, url, megabytes(file.size), localUrl, fileAnalysis);
@@ -1010,13 +1021,29 @@ export default function Videos({ isSuperAdmin, startUpload = false, onPlayVideo,
                 { value: 'link', label: 'Lien', icon: <Link2 className="h-4 w-4" /> },
               ]}
             />
-            {space && space.allocated > 0 && (
-              <span className={cn('flex items-center gap-1.5 text-xs font-semibold tabular-nums', space.used / space.allocated > 0.9 ? 'text-red-600' : 'text-muted')} title="Espace Dropbox">
+            {storage === 'space1' && space && space.allocated > 0 && (
+              <span className={cn('flex items-center gap-1.5 text-xs font-semibold tabular-nums', space.used / space.allocated > 0.9 ? 'text-red-600' : 'text-muted')} title="Espace 1">
                 <HardDrive className="h-3.5 w-3.5" />
                 {megabytes(space.used)} / {megabytes(space.allocated)}
               </span>
             )}
           </div>
+
+          {isSuperAdmin && addMode === 'file' && (
+            <Segmented
+              size="sm"
+              value={storagePick}
+              disabled={busy}
+              onChange={v => {
+                setStoragePick(v);
+                setPreferredSpace(v);
+              }}
+              options={[
+                { value: 'space1', label: SPACE_LABEL.space1 },
+                { value: 'space2', label: SPACE_LABEL.space2 },
+              ]}
+            />
+          )}
 
           {uploadAlbums.length > 1 && (
             <Select value={addVideoAlbumId || ''} onChange={e => setAddVideoAlbumId(e.target.value)} aria-label="Dossier" disabled={busy}>
@@ -1032,14 +1059,16 @@ export default function Videos({ isSuperAdmin, startUpload = false, onPlayVideo,
           <Input id="video-name" value={newVideoName} onChange={e => setNewVideoName(e.target.value)} placeholder="Nom" aria-label="Nom" disabled={busy} />
 
           {addMode === 'file' ? (
-            uploadUnavailable?.state === 'not_connected' ? (
+            storage === 'space2' && space2Ok === false ? (
+              <p className="rounded-2xl bg-amber-50 px-4 py-3 text-sm font-semibold text-amber-700">Espace 2 pas encore configuré</p>
+            ) : storage === 'space1' && uploadUnavailable?.state === 'not_connected' ? (
               <div className="space-y-3 rounded-2xl border border-line bg-cream/60 p-4">
-                <p className="text-sm font-bold text-ink">Connecter Dropbox</p>
+                <p className="text-sm font-bold text-ink">Connecter l’Espace 1</p>
                 <Button variant="secondary" block icon={<Link2 className="h-4 w-4" />} onClick={openDropboxAuthorize}>
-                  1. Autoriser dans Dropbox
+                  1. Autoriser l’accès
                 </Button>
                 <div className="flex gap-2">
-                  <Input value={connectCode} onChange={e => setConnectCode(e.target.value)} placeholder="2. Coller le code" aria-label="Code Dropbox" className="h-11" />
+                  <Input value={connectCode} onChange={e => setConnectCode(e.target.value)} placeholder="2. Coller le code" aria-label="Code" className="h-11" />
                   <Button className="h-11" loading={connecting} disabled={!connectCode.trim()} onClick={submitConnectCode}>
                     OK
                   </Button>
@@ -1050,7 +1079,7 @@ export default function Videos({ isSuperAdmin, startUpload = false, onPlayVideo,
                   </p>
                 )}
               </div>
-            ) : uploadUnavailable ? (
+            ) : storage === 'space1' && uploadUnavailable ? (
               <p className="rounded-2xl bg-amber-50 px-4 py-3 text-sm font-semibold text-amber-700">{uploadUnavailable.message}</p>
             ) : (
               <>
@@ -1121,7 +1150,7 @@ export default function Videos({ isSuperAdmin, startUpload = false, onPlayVideo,
                 inputMode="url"
                 value={newVideoUrl}
                 onChange={e => setNewVideoUrl(e.target.value)}
-                placeholder="Lien Dropbox, Drive, mp4"
+                placeholder="Lien de la vidéo"
                 aria-label="Lien"
                 leading={<Link2 className="h-4.5 w-4.5" />}
               />
