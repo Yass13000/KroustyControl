@@ -429,6 +429,9 @@ export function diagnose({ screens, configurations, groups, videos, media, now, 
       if (!a?.ok) continue; // un lien illisible est déjà signalé par le test de lecture
       const verdict = assess(a, target);
       if (verdict.verdict === 'light') continue;
+      // Écran seul (pas de mur, pas de synchronisation) : une vidéo lourde n'est pas un problème.
+      // Seule une vidéo illisible par la TV reste signalée.
+      if (inConfig.length < 2 && verdict.verdict === 'heavy') continue;
       const name = videos.find(v => v.url === url)?.name || shortUrl(url);
       const g = groupById.get(c.group_id);
       add({

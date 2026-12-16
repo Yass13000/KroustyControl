@@ -477,3 +477,22 @@ export function targetsByUrl(screens: AppScreen[], configurations: Configuration
 }
 
 export const DEFAULT_TARGET = wallTarget(2, 2);
+
+/**
+ * Vidéos diffusées uniquement par des écrans seuls (configuration d'un seul écran, sans mur ni synchronisation).
+ * Leur poids n'est pas une alerte : seul un mur synchronisé souffre d'une vidéo trop lourde.
+ */
+export function soloOnlyUrls(screens: AppScreen[], configurations: Configuration[]) {
+  const count = new Map<string, number>();
+  screens.forEach(s => s.configuration_id && count.set(s.configuration_id, (count.get(s.configuration_id) || 0) + 1));
+  const known = new Set(configurations.map(c => c.id));
+  const solo = new Set<string>();
+  const wall = new Set<string>();
+  for (const s of screens) {
+    if (!s.configuration_id || !known.has(s.configuration_id)) continue;
+    const alone = (count.get(s.configuration_id) || 0) < 2;
+    for (const url of parsePlaylist(s.video_url)) (alone ? solo : wall).add(url);
+  }
+  wall.forEach(url => solo.delete(url));
+  return solo;
+}

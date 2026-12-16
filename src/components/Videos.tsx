@@ -21,6 +21,7 @@ import {
   megabytes,
   recommendation,
   targetsByUrl,
+  soloOnlyUrls,
   type Assessment,
   type VideoAnalysis,
 } from '../lib/videoAnalysis';
@@ -111,7 +112,13 @@ export default function Videos({ isSuperAdmin, startUpload = false, onPlayVideo,
     const a = analyses.results[url];
     return a ? assess(a, targets.get(url) || DEFAULT_TARGET) : undefined;
   };
-  const qualityOf = (url: string) => (analyses.pending.has(url) ? 'pending' : assessmentOf(url)?.verdict);
+  const soloOnly = useMemo(() => soloOnlyUrls(screens, configurations), [screens, configurations]);
+  /** Verdict affiché : une vidéo lourde diffusée seulement par des écrans seuls n'est pas « à optimiser ». */
+  const qualityOf = (url: string) => {
+    if (analyses.pending.has(url)) return 'pending';
+    const v = assessmentOf(url)?.verdict;
+    return v === 'heavy' && soloOnly.has(url) ? 'light' : v;
+  };
   const formatOf = (v: VideoFile) => resolveFormat(v, { usage: usageByFormat, analysis: analyses.results[v.url], albumName: albumOf(v.album_id)?.name });
   const matchFormat = (v: VideoFile) => formatFilter === 'all' || formatOf(v).format === formatFilter;
   const formatChips = (list: VideoFile[]) => (
@@ -846,7 +853,7 @@ export default function Videos({ isSuperAdmin, startUpload = false, onPlayVideo,
                     </div>
                   );
                 })()}
-                <QualitySheet analysis={a} pending={analyses.pending.has(v.url)} target={target} walls={targets.get(v.url)?.walls || []} />
+                <QualitySheet analysis={a} pending={analyses.pending.has(v.url)} target={target} walls={targets.get(v.url)?.walls || []} alone={soloOnly.has(v.url)} />
               </div>
             )}
           </Modal>
@@ -1292,11 +1299,14 @@ function QualitySheet({
   pending,
   target,
   walls,
+  alone = false,
 }: {
   analysis?: VideoAnalysis;
   pending: boolean;
   target: { width: number; height: number };
   walls: string[];
+  /** Diffusée seulement par des écrans seuls (sans synchronisation) : le poids n'est pas un problème. */
+  alone?: boolean;
 }) {
   if (!a || pending) {
     return (
@@ -1306,8 +1316,10 @@ function QualitySheet({
       </div>
     );
   }
-  const s = assess(a, target);
-  const ui = VERDICT_UI[s.verdict];
+  const raw = assess(a, target);
+  const relaxed = alone && raw.verdict === 'heavy';
+  const s = relaxed ? { ...raw, reasons: [] } : raw;
+  const ui = relaxed ? { ...VERDICT_UI.light, label: 'Convient à un écran seul' } : VERDICT_UI[s.verdict];
   const reco = a.ok ? recommendation(a, target) : null;
   const rows: [string, string][] = a.ok
     ? [
