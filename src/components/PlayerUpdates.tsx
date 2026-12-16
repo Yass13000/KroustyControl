@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { CheckCircle2, ChevronRight, CloudUpload, Loader2, MonitorPlay, PackageCheck, Rocket, Store, TestTube2, XCircle } from 'lucide-react';
+import { CheckCircle2, CloudUpload, Loader2, MonitorPlay, PackageCheck, Rocket, Store, TestTube2, XCircle } from 'lucide-react';
 import { readApk, PLAYER_PACKAGE, type ApkInfo } from '../lib/apk';
 import { deployRelease, isWebPlayer, pruneReleases, screenVersionCode, updateStatus, uploadApk } from '../lib/playerRelease';
 import { errorMessage } from '../lib/data';
@@ -139,12 +139,8 @@ export default function PlayerUpdates({
             <div className="h-2 overflow-hidden rounded-full bg-sand">
               <div className="h-full rounded-full bg-online transition-all duration-500" style={{ width: `${(doneCount / inRollout.length) * 100}%` }} />
             </div>
-            {(() => {
-              // Écrans encore à mettre à jour visibles ; ceux qui sont à jour repliés.
-              const isDone = (x: AppScreen) => updateStatus(x, isOnline(x.last_ping, now)).tone === 'done';
-              const pending = inRollout.filter(x => !isDone(x));
-              const done = inRollout.filter(isDone);
-              const row = (s: AppScreen) => {
+            <ul className="divide-y divide-sand rounded-2xl border border-sand">
+              {inRollout.map(s => {
                 const on = isOnline(s.last_ping, now);
                 const st = updateStatus(s, on);
                 return (
@@ -169,23 +165,8 @@ export default function PlayerUpdates({
                     </span>
                   </li>
                 );
-              };
-              return (
-                <>
-                  {pending.length > 0 && <ul className="divide-y divide-sand rounded-2xl border border-sand">{pending.map(row)}</ul>}
-                  {done.length > 0 && (
-                    <details className="group rounded-2xl border border-sand">
-                      <summary className="flex cursor-pointer list-none items-center gap-2 px-3 py-2.5 text-sm font-bold text-ink [&::-webkit-details-marker]:hidden">
-                        <CheckCircle2 className="h-4 w-4 text-emerald-600" />
-                        {done.length} à jour
-                        <ChevronRight className="ml-auto h-4 w-4 text-muted transition group-open:rotate-90" />
-                      </summary>
-                      <ul className="divide-y divide-sand border-t border-sand">{done.map(row)}</ul>
-                    </details>
-                  )}
-                </>
-              );
-            })()}
+              })}
+            </ul>
           </div>
         )}
       </div>

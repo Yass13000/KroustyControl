@@ -1,6 +1,6 @@
 // Moteur de diagnostic du parc : analyse les données et liste les problèmes, classés par gravité.
 import { healthLights, healthOf, networkLight, stabilityLight } from './health';
-import { isWebPlayer, screenVersionCode } from './playerRelease';
+import { isWebPlayer, screenVersionCode, supports } from './playerRelease';
 import { IMAGE_SECONDS, ONLINE_THRESHOLD_MS, isGoogleDrive, isImageUrl, isOnline, parseFormat, parsePlaylist, timeAgo, transformStorageUrl } from './media';
 import type { AppScreen, Configuration, Group, ScreenEvent, VideoFile } from './types';
 import { assess, wallTarget, type VideoAnalysis } from './videoAnalysis';
@@ -36,9 +36,7 @@ export type IssueKind =
   | 'scheduler_down'
   | 'weak_network'
   | 'device_health'
-  | 'wall_sync'
-  | 'inactive_screen'
-  | 'server_outage';
+  | 'wall_sync';
 
 export interface Issue {
   id: string;
@@ -51,8 +49,6 @@ export interface Issue {
   groupId?: string;
   /** Correction automatique possible (voir Maintenance.tsx) */
   fixable?: boolean;
-  /** Mesures techniques, montrées seulement quand on ouvre l'alerte. */
-  more?: string;
 }
 
 export type MediaStatus =
@@ -149,58 +145,13 @@ export const ADVICE: Record<IssueKind, string> = {
   schedule_mismatch: 'Toucher « Appliquer » pour donner aux écrans les horaires du restaurant.',
   sleep_while_open: 'Vérifier les horaires du restaurant et de l’écran.',
   awake_while_closed: 'Rien à faire : l’écran passera en veille au prochain contrôle.',
-  no_wake: 'Allumer la TV à la main. Si ça se répète, signaler l’écran pour un réglage de la nuit.',
+  no_wake: 'Allumer la TV à la main. Avec le lecteur 1.18, elle se rallume seule à l’ouverture.',
   lit_at_night: 'Ouvrir l’écran, toucher « Autoriser » dans « La nuit », puis « Activer » sur la TV.',
   scheduler_down: 'La programmation ne tourne plus : vérifier la tâche pg_cron dans Supabase.',
   weak_network: 'Rapprocher la box, passer en Wi-Fi 5 GHz ou brancher un câble réseau.',
   device_health: 'Vider le cache de la TV, ou l’aérer si elle chauffe.',
   wall_sync: 'Les écrans du mur doivent être sur le même réseau (même box, même Wi-Fi).',
-  inactive_screen: 'Rallumer la TV si elle sert encore, sinon la retirer de son mur.',
-  server_outage: 'Rien à faire sur place : toutes les TV ont perdu le serveur en même temps, puis l’ont retrouvé.',
 };
-
-/* ------------------------------ Pannes du serveur ------------------------------ */
-
-/** Écart toléré entre les écrans d'une même panne du serveur (début et fin). */
-const SERVER_WINDOW_MS = 5 * 60_000;
-
-/**
- * Coupures dues au serveur, pas aux TV : au moins 3 écrans de 2 restaurants différents qui décrochent
- * et reviennent à la même minute (5 min près). Elles sont retirées du journal et remplacées par
- * une seule ligne « panne du serveur » (screen_id vide, message `server:<nombre d'écrans>`).
- */
-export function withoutServerOutages(events: ScreenEvent[], groupIdOf: (screenId: string) => string | undefined) {
-  const outages = events.filter(e => e.kind === 'outage' && e.started_at).sort((a, b) => +new Date(a.created_at) - +new Date(b.created_at));
-  const server = new Set<number>();
-  const synthetic: ScreenEvent[] = [];
-  for (let i = 0; i < outages.length; ) {
-    const end0 = +new Date(outages[i].created_at);
-    let j = i;
-    while (j < outages.length && +new Date(outages[j].created_at) - end0 <= SERVER_WINDOW_MS) j++;
-    const cluster = outages.slice(i, j);
-    i = j;
-    if (cluster.length < 3) continue;
-    // Début commun : on garde les écrans partis à la même minute que la majorité.
-    const starts = cluster.map(e => +new Date(e.started_at!)).sort((a, b) => a - b);
-    const median = starts[Math.floor(starts.length / 2)];
-    const same = cluster.filter(e => Math.abs(+new Date(e.started_at!) - median) <= SERVER_WINDOW_MS);
-    const restaurants = new Set(same.map(e => groupIdOf(e.screen_id) ?? `?${e.screen_id}`));
-    if (same.length < 3 || restaurants.size < 2) continue;
-    same.forEach(e => server.add(e.id));
-    const first = same.reduce((a, b) => (+new Date(a.created_at) < +new Date(b.created_at) ? a : b));
-    synthetic.push({ id: -first.id, screen_id: '', kind: 'outage', message: `server:${same.length}`, started_at: new Date(median).toISOString(), created_at: first.created_at });
-  }
-  if (server.size === 0) return events;
-  return [...events.filter(e => !server.has(e.id)), ...synthetic].sort((a, b) => +new Date(b.created_at) - +new Date(a.created_at));
-}
-
-export const isServerOutage = (e: ScreenEvent) => !e.screen_id && !!e.message?.startsWith('server:');
-
-/** Écran réglé sur 24 h/24 : choix volontaire (vitrine, ancien lecteur), pas une erreur d'horaires. */
-export const alwaysOn = (s: AppScreen) => hhmm(s.opening_time) === '00:00' && hhmm(s.closing_time) === '23:59';
-
-/** Au-delà, un écran hors ligne n'est plus une urgence : il est rangé dans « Écrans inactifs ». */
-const INACTIVE_MS = 7 * 24 * 3600 * 1000;
 
 /* ------------------------------ Analyse ------------------------------ */
 
@@ -227,25 +178,6 @@ export function diagnose({ screens, configurations, groups, videos, media, now, 
   const date = new Date(now);
   const add = (i: Omit<Issue, 'id'>) => issues.push({ ...i, id: `${i.kind}:${i.screenId || i.configId || i.groupId}:${issues.length}` });
 
-  // Panne récente du serveur (toutes les TV décrochent ensemble) : une seule information, pas une alerte par écran.
-  const lastServer = events.find(e => isServerOutage(e) && now - new Date(e.created_at).getTime() < 24 * 3600 * 1000);
-  if (lastServer) {
-    add({
-      kind: 'server_outage',
-      severity: 'info',
-      title: 'Panne du serveur',
-      detail: `${lastServer.message!.slice(7)} écrans · ${formatSpan(new Date(lastServer.created_at).getTime() - new Date(lastServer.started_at!).getTime())} · ${timeAgo(lastServer.created_at, now)}`,
-    });
-  }
-  // Échanges ratés sur la plupart des TV de plusieurs restaurants à la fois : c'est le serveur, pas leur Wi-Fi.
-  const shaky = screens.filter(s => {
-    const h = isOnline(s.last_ping, now) ? healthOf(s) : null;
-    return h && stabilityLight(h).tone !== 'ok';
-  });
-  const measuredCount = screens.filter(s => isOnline(s.last_ping, now) && healthOf(s)).length;
-  const shakyGroups = new Set(shaky.map(s => configById.get(s.configuration_id ?? '')?.group_id ?? s.id));
-  const serverHiccup = shaky.length >= 3 && shakyGroups.size >= 2 && shaky.length >= measuredCount / 2;
-
   for (const s of screens) {
     const config = s.configuration_id ? configById.get(s.configuration_id) : undefined;
     const group = config ? groupById.get(config.group_id) : undefined;
@@ -261,8 +193,6 @@ export function diagnose({ screens, configurations, groups, videos, media, now, 
         if (since > 7 * 24 * 3600 * 1000) {
           add({ kind: 'stale_device', severity: 'info', screenId: s.id, title: 'Appareil inactif', detail: `En attente, dernier signal ${timeAgo(s.last_ping, now)}` });
         }
-      } else if (since > INACTIVE_MS) {
-        add({ kind: 'inactive_screen', severity: 'info', screenId: s.id, title: 'Écran inactif', detail: `${where} · hors ligne depuis ${timeAgo(s.last_ping, now).replace(/^il y a /, '')}` });
       } else if (isOpenAt(group, date) && s.power_state === 'sleep') {
         // Endormie la nuit et jamais revenue : la TV ne s'est pas rallumée à l'ouverture.
         add({
@@ -375,8 +305,10 @@ export function diagnose({ screens, configurations, groups, videos, media, now, 
       }
     }
 
-    // « Reste éclairé la nuit » n'est plus signalé : sans l'autorisation, la plupart des TV s'éteignent
-    // quand même d'elles-mêmes. Le vrai problème, une TV qui ne se rallume pas, reste signalé (no_wake).
+    // Sans l'autorisation d'éteindre, l'écran reste noir mais éclairé toute la nuit.
+    if (online && config && s.screen_off === false && supports(s, 'power')) {
+      add({ kind: 'lit_at_night', severity: 'warning', screenId: s.id, title: 'Reste éclairé la nuit', detail: `${where} · extinction pas autorisée` });
+    }
 
     // --- Lecteur ---
     if (s.last_error && s.last_error.trim() && !isStaleError(s, now)) {
@@ -405,8 +337,7 @@ export function diagnose({ screens, configurations, groups, videos, media, now, 
     const h = online ? healthOf(s) : null;
     if (h) {
       const net = networkLight(h);
-      const measuredStab = stabilityLight(h);
-      const stab = serverHiccup ? { ...measuredStab, tone: 'ok' as const } : measuredStab;
+      const stab = stabilityLight(h);
       if (net.tone !== 'ok' || stab.tone !== 'ok') {
         const bad = net.tone === 'bad' || stab.tone === 'bad';
         add({
@@ -414,8 +345,7 @@ export function diagnose({ screens, configurations, groups, videos, media, now, 
           severity: bad ? 'critical' : 'warning',
           screenId: s.id,
           title: net.tone !== 'ok' ? (h.net === 'wifi' ? 'Wi-Fi faible' : 'Pas d’accès internet') : 'Connexion instable',
-          detail: where,
-          more: [net.tone !== 'ok' ? net.value : '', stab.tone !== 'ok' ? stab.value : ''].filter(Boolean).join(' · '),
+          detail: `${[net.tone !== 'ok' ? net.value : '', stab.tone !== 'ok' ? stab.value : ''].filter(Boolean).join(' · ')} · ${where}`,
         });
       }
       const device = healthLights(h).filter(l => ['disk', 'heat', 'play'].includes(l.key) && l.tone !== 'ok' && l.tone !== 'off');
@@ -473,11 +403,7 @@ export function diagnose({ screens, configurations, groups, videos, media, now, 
     if (!g.open_time || !g.close_time) continue;
     const configIds = new Set(configurations.filter(c => c.group_id === g.id).map(c => c.id));
     const off = screens.filter(
-      s =>
-        s.configuration_id &&
-        configIds.has(s.configuration_id) &&
-        !alwaysOn(s) &&
-        (hhmm(s.opening_time) !== hhmm(g.open_time) || hhmm(s.closing_time) !== hhmm(g.close_time)),
+      s => s.configuration_id && configIds.has(s.configuration_id) && (hhmm(s.opening_time) !== hhmm(g.open_time) || hhmm(s.closing_time) !== hhmm(g.close_time)),
     );
     if (off.length === 0) continue;
     add({
@@ -652,7 +578,6 @@ export function eventText(e: ScreenEvent, group?: Group) {
   switch (e.kind) {
     case 'outage': {
       if (!e.started_at) return 'coupure';
-      if (isServerOutage(e)) return `panne du serveur · ${e.message!.slice(7)} écrans déconnectés ${formatSpan(new Date(e.created_at).getTime() - new Date(e.started_at).getTime())}`;
       const start = new Date(e.started_at).getTime();
       const end = new Date(e.created_at).getTime();
       const span = formatSpan(end - start);

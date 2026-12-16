@@ -25,6 +25,9 @@ import {
   LayoutGrid,
   Rocket,
   X,
+  Wifi,
+  Play,
+  HardDrive,
 } from 'lucide-react';
 import { sbClient } from '../lib/supabase';
 import { errorMessage, must, sendScreenCommand, useAccounts, useLibrary, useNow, useScreenEvents, useVideoAnalyses } from '../lib/data';
@@ -37,8 +40,6 @@ import {
   friendlyError,
   isNightOutage,
   isStaleError,
-  alwaysOn,
-  withoutServerOutages,
   commandLabel,
   diagnose,
   formatSpan,
@@ -55,7 +56,7 @@ import {
 import type { AppScreen, Configuration, Group, ScreenCommand, ScreenEvent } from '../lib/types';
 import PlayerUpdates from './PlayerUpdates';
 import ScreenShots from './ScreenShots';
-import { ControlCenter, HealthTiles, controlTiles } from './ControlCenter';
+import { ControlCenter, HealthTiles, ScreenStrip, controlTiles } from './ControlCenter';
 import { healthLights, healthOf } from '../lib/health';
 import { supports } from '../lib/playerRelease';
 import { Button, EmptyState, IconButton, Modal, PageTitle, Segmented, StatusDot, cn, useFeedback } from './ui';
@@ -76,6 +77,12 @@ interface MaintenanceProps {
 }
 
 const UNASSIGNED = { configuration_id: null, total_cols: 1, total_rows: 1, pos_x: 0, pos_y: 0, video_url: '', audio_url: '' };
+
+const SEVERITY_UI: Record<Severity, { icon: ReactNode; tone: string; label: string }> = {
+  critical: { icon: <AlertOctagon className="h-5 w-5" />, tone: 'bg-red-50 text-red-600', label: 'Critiques' },
+  warning: { icon: <AlertTriangle className="h-5 w-5" />, tone: 'bg-amber-50 text-amber-600', label: 'À surveiller' },
+  info: { icon: <Info className="h-5 w-5" />, tone: 'bg-sky-50 text-sky-600', label: 'Infos' },
+};
 
 interface LogEvent {
   at: number;
@@ -105,8 +112,6 @@ export default function Maintenance({ focusScreenId = null, groups, configuratio
   // Restaurant dont on prend les captures d'écran (null = fenêtre fermée).
   const [shotGroup, setShotGroup] = useState<string | null>(null);
   const [fixing, setFixing] = useState<string | null>(null);
-  // Alerte ouverte (« que faire » et mesures affichés seulement au toucher).
-  const [openRow, setOpenRow] = useState<string | null>(null);
   const [log, setLog] = useState<LogEvent[]>([]);
 
   const configById = useMemo(() => new Map(configurations.map(c => [c.id, c])), [configurations]);
@@ -121,14 +126,6 @@ export default function Maintenance({ focusScreenId = null, groups, configuratio
     const sc = screens.find(x => x.id === id);
     return sc ? placeOf(sc).group : undefined;
   };
-  // Journal sans les pannes du serveur comptées écran par écran (une seule ligne « panne du serveur »).
-  const events = useMemo(
-    () => withoutServerOutages(journal.events, id => {
-      const sc = screens.find(x => x.id === id);
-      return sc?.configuration_id ? configById.get(sc.configuration_id)?.group_id : undefined;
-    }),
-    [journal.events, screens, configById],
-  );
 
   /* ------------------------------ Test des vidéos ------------------------------ */
 
@@ -186,7 +183,7 @@ export default function Maintenance({ focusScreenId = null, groups, configuratio
   }, []);
 
   const issues = useMemo(() => {
-    const list = diagnose({ screens, configurations, groups, videos: library.videos, media, now, events, analyses: analyses.results });
+    const list = diagnose({ screens, configurations, groups, videos: library.videos, media, now, events: journal.events, analyses: analyses.results });
     if (scheduler && scheduler.slots > 0 && (!scheduler.lastRun || now - new Date(scheduler.lastRun).getTime() > 5 * 60 * 1000)) {
       list.unshift({
         id: 'scheduler_down',
@@ -197,7 +194,7 @@ export default function Maintenance({ focusScreenId = null, groups, configuratio
       });
     }
     return list;
-  }, [screens, configurations, groups, library.videos, media, now, events, analyses.results, scheduler]);
+  }, [screens, configurations, groups, library.videos, media, now, journal.events, analyses.results, scheduler]);
   const counts = {
     critical: issues.filter(i => i.severity === 'critical').length,
     warning: issues.filter(i => i.severity === 'warning').length,
@@ -335,9 +332,7 @@ export default function Maintenance({ focusScreenId = null, groups, configuratio
       case 'schedule_mismatch': {
         const g = issue.groupId ? groupById.get(issue.groupId) : undefined;
         if (!g) return [];
-        const configIds = new Set(configurations.filter(c => c.group_id === g.id).map(c => c.id));
-        // Les écrans réglés sur 24 h/24 (vitrine, ancien lecteur) gardent leur réglage voulu.
-        const ids = screens.filter(x => x.configuration_id && configIds.has(x.configuration_id) && !alwaysOn(x)).map(x => x.id);
+        const configIds = configurations.filter(c => c.group_id === g.id).map(c => c.id);
         return [
           {
             label: `Appliquer ${hhmm(g.open_time)}–${hhmm(g.close_time)}`,
@@ -348,7 +343,7 @@ export default function Maintenance({ focusScreenId = null, groups, configuratio
                 await sbClient
                   .from('screens_config')
                   .update({ opening_time: hhmm(g.open_time), closing_time: hhmm(g.close_time) })
-                  .in('id', ids),
+                  .in('configuration_id', configIds),
               ),
           },
         ];
@@ -440,7 +435,7 @@ export default function Maintenance({ focusScreenId = null, groups, configuratio
       group ? `${group.name} · ${config?.name} · ${config?.format} · position ${s.pos_x + 1},${s.pos_y + 1}` : 'Non assigné',
       group ? `Horaires ${hhmm(group.open_time)}–${hhmm(group.close_time)} (${isOpenAt(group) ? 'ouvert' : 'fermé'})` : '',
       `Lecteur ${s.player_version || `v${s.latest_version_code ?? '?'}`}${s.device_model ? ` · ${s.device_model}` : ''}${s.last_error ? ` · erreur : ${friendlyError(s.last_error)}` : ''}`,
-      journal.available ? `Disponibilité 7 j (ouverture) : ${availability(s, events, now, group).percent.toFixed(1)} % (${availability(s, events, now, group).outages} coupure(s))` : '',
+      journal.available ? `Disponibilité 7 j (ouverture) : ${availability(s, journal.events, now, group).percent.toFixed(1)} % (${availability(s, journal.events, now, group).outages} coupure(s))` : '',
       ...parsePlaylist(s.video_url).map((u, i) => {
         const st = media[transformStorageUrl(u)];
         const name = library.videos.find(v => v.url === u)?.name || shortUrl(u);
@@ -546,6 +541,7 @@ export default function Maintenance({ focusScreenId = null, groups, configuratio
           setTab('screens');
         }}
       />
+      <p className="-mt-2 px-1 text-xs text-muted">Touchez une tuile pour voir les écrans concernés.</p>
 
       {/* --- Onglets --- */}
       <nav className="sticky top-0 z-10 -mx-4 grid grid-cols-4 border-b border-line bg-cream/90 px-2 backdrop-blur sm:mx-0 sm:px-0" role="tablist">
@@ -666,6 +662,15 @@ export default function Maintenance({ focusScreenId = null, groups, configuratio
             </div>
           )}
 
+          {visibleScreens.length > 0 && (
+            <p className="flex flex-wrap items-center gap-x-3 gap-y-1 px-1 text-[11px] font-semibold text-muted">
+              <span className="inline-flex items-center gap-1"><Wifi className="h-3.5 w-3.5" /> réseau</span>
+              <span className="inline-flex items-center gap-1"><Play className="h-3.5 w-3.5" /> diffusion</span>
+              <span className="inline-flex items-center gap-1"><LayoutGrid className="h-3.5 w-3.5" /> mur</span>
+              <span className="inline-flex items-center gap-1"><HardDrive className="h-3.5 w-3.5" /> santé TV</span>
+              <span>· gris = pas de mesure</span>
+            </p>
+          )}
           {visibleScreens.length === 0 ? (
             <EmptyState
               icon={<CheckCircle2 className="h-6 w-6" />}
@@ -702,30 +707,32 @@ export default function Maintenance({ focusScreenId = null, groups, configuratio
                     </Button>
                   )}
                 </div>
-                {(() => {
-                  // Écrans à problème d'abord ; ceux qui vont bien sont repliés (sauf avec un filtre de tuile).
-                  const alerting = activeTile ? section.screens : section.screens.filter(x => ['critical', 'warning'].includes(worstOf(x.id) ?? ''));
-                  const fine = activeTile ? [] : section.screens.filter(x => !alerting.includes(x));
-                  return (
-                    <>
-                      {alerting.length > 0 && (
-                        <ul className="card grid overflow-hidden lg:grid-cols-2 [&>li]:border-b [&>li]:border-sand lg:[&>li:nth-child(odd)]:border-r">
-                          {alerting.map(renderScreenRow)}
-                        </ul>
-                      )}
-                      {fine.length > 0 && (
-                        <details className="card group overflow-hidden">
-                          <summary className="flex cursor-pointer list-none items-center gap-2 px-4 py-3 text-sm font-bold text-ink [&::-webkit-details-marker]:hidden">
-                            <span className="h-2.5 w-2.5 rounded-full bg-emerald-500" />
-                            {fine.length} écran{fine.length > 1 ? 's' : ''} sans problème
-                            <ChevronRight className="ml-auto h-4 w-4 text-muted transition group-open:rotate-90" />
-                          </summary>
-                          <ul className="grid border-t border-sand lg:grid-cols-2 [&>li]:border-b [&>li]:border-sand lg:[&>li:nth-child(odd)]:border-r">{fine.map(renderScreenRow)}</ul>
-                        </details>
-                      )}
-                    </>
-                  );
-                })()}
+                <ul className="card grid overflow-hidden lg:grid-cols-2 [&>li]:border-b [&>li]:border-sand lg:[&>li:nth-child(odd)]:border-r">
+                  {section.screens.map(s => {
+                    const { config, group } = placeOf(s);
+                    const worst = worstOf(s.id);
+                    const n = issuesOf(s.id).length;
+                    const top = [...issuesOf(s.id)].sort((a, b) => SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity])[0];
+                    return (
+                      <li key={s.id}>
+                        <button type="button" onClick={() => setOpenScreenId(s.id)} className="flex w-full items-center gap-3 p-3.5 text-left transition hover:bg-cream/70">
+                          <StatusDot online={isOnline(s.last_ping, now)} sleeping={s.power_state === 'sleep'} />
+                          <span className="min-w-0 flex-1">
+                            <span className="block truncate text-[15px] font-bold text-ink">{s.id}</span>
+                            {/* Le problème principal en clair, sinon le mur */}
+                            <span className={cn('block truncate text-xs', top && top.severity !== 'info' ? cn('font-semibold', SEVERITY_TEXT[top.severity]) : 'text-muted')}>
+                              {top && top.severity !== 'info' ? `${top.title}${n > 1 ? ` · +${n - 1}` : ''}` : group ? config?.name : 'En attente'}
+                            </span>
+                          </span>
+                          <ScreenStrip s={s} online={isOnline(s.last_ping, now)} />
+                          <span className="hidden text-xs tabular-nums text-muted sm:block">{timeAgo(s.last_ping, now)}</span>
+                          {worst && worst !== 'info' && <span className={cn('h-2.5 w-2.5 flex-shrink-0 rounded-full', worst === 'critical' ? 'bg-red-500' : 'bg-amber-500')} />}
+                          <ChevronRight className="h-4.5 w-4.5 flex-shrink-0 text-muted" />
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ul>
               </section>
             ))
           )}
@@ -750,7 +757,7 @@ export default function Maintenance({ focusScreenId = null, groups, configuratio
         <section className="space-y-3">
           {journal.available ? (
             (() => {
-              const list = events.filter(e => {
+              const list = journal.events.filter(e => {
                 if (journalFilter === 'all') return true;
                 if (journalFilter === 'outage') return e.kind === 'outage' && !isNightOutage(e, groupOfScreen(e.screen_id));
                 if (journalFilter === 'content') return e.kind === 'content' || e.kind === 'assign';
@@ -858,43 +865,30 @@ export default function Maintenance({ focusScreenId = null, groups, configuratio
     </div>
   );
 
-  /** Détail sans le nom du restaurant (déjà en titre de la carte). */
-  const shortDetail = (i: Issue) => {
-    const g = groups.find(x => i.detail.startsWith(`${x.name} · `) || i.detail === x.name);
-    return g ? i.detail.slice(g.name.length).replace(/^ · /, '') : i.detail;
-  };
-
-  /** Une ligne « à traiter » : quoi et où ; au toucher, que faire et les mesures. Les boutons restent visibles. */
+  /** Une ligne « à traiter » : quoi, où, que faire, et les boutons pour le faire. */
   function renderIssueRow(row: IssueRow) {
+    const ui = SEVERITY_UI[row.severity];
     const single = row.items.length === 1 ? row.items[0] : null;
     const fixes = single?.fixable ? fixesFor(single) : [];
     const nav = navFor(row.items[0]);
     const screensInRow = row.items.filter(i => i.screenId);
-    const open = openRow === row.key;
-    const detail = single ? shortDetail(single) : '';
-    const more = [...new Set(row.items.map(i => i.more).filter(Boolean))].join(' · ');
     return (
-      <li key={row.key} className="px-4 py-3">
-        <button type="button" onClick={() => setOpenRow(open ? null : row.key)} aria-expanded={open} className="flex w-full items-start gap-3 text-left">
-          <span className={cn('mt-[7px] h-2.5 w-2.5 flex-shrink-0 rounded-full', row.severity === 'critical' ? 'bg-red-500' : row.severity === 'warning' ? 'bg-amber-500' : 'bg-sky-500')} />
-          <span className="min-w-0 flex-1">
-            <span className="block text-[15px] font-bold leading-snug text-ink">
+      <li key={row.key} className="flex items-start gap-3 p-3.5">
+        <span className={cn('mt-0.5 flex h-9 w-9 flex-shrink-0 items-center justify-center rounded-xl', ui.tone)}>{ui.icon}</span>
+        <div className="min-w-0 flex-1 space-y-1.5">
+          <div>
+            <p className="text-[15px] font-bold leading-snug text-ink">
               {row.title}
-              {row.items.length > 1 && <span className="ml-1.5 font-semibold text-muted">· {row.items.length}</span>}
-            </span>
-            {detail && <span className="block break-words text-sm text-muted">{detail}</span>}
-          </span>
-          <ChevronRight className={cn('mt-0.5 h-4.5 w-4.5 flex-shrink-0 text-muted transition', open && 'rotate-90')} />
-        </button>
-        <div className="space-y-2 pl-[22px]">
-          {open && (
-            <div className="mt-2 space-y-1 rounded-xl bg-cream/70 px-3 py-2 text-[13px] leading-snug text-ink/80">
-              <p>{ADVICE[row.kind]}</p>
-              {more && <p className="text-muted">{more}</p>}
-            </div>
-          )}
-          {screensInRow.length > 0 && !(single && screensInRow.length === 1 && !open && detail.includes(single.screenId!)) && (
-            <div className="mt-2 flex flex-wrap gap-1.5">
+              {row.items.length > 1 && <span className="ml-1.5 text-muted">· {row.items.length}</span>}
+            </p>
+            {single && <p className="break-words text-sm text-muted">{single.detail}</p>}
+          </div>
+          <p className="text-[13px] leading-snug text-ink/80">
+            <span className="font-bold text-brand-800">Que faire · </span>
+            {ADVICE[row.kind]}
+          </p>
+          {screensInRow.length > 0 && (
+            <div className="flex flex-wrap gap-1.5">
               {screensInRow.map(i => (
                 <button
                   key={i.id}
@@ -935,30 +929,6 @@ export default function Maintenance({ focusScreenId = null, groups, configuratio
     );
   }
 
-  /** Une ligne de la liste des écrans : nom, problème principal (ou mur), dernier signal. */
-  function renderScreenRow(s: AppScreen) {
-    const { config, group } = placeOf(s);
-    const worst = worstOf(s.id);
-    const list = issuesOf(s.id).filter(i => i.severity !== 'info');
-    const top = [...list].sort((a, b) => SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity])[0];
-    return (
-      <li key={s.id}>
-        <button type="button" onClick={() => setOpenScreenId(s.id)} className="flex w-full items-center gap-3 px-4 py-3 text-left transition hover:bg-cream/70">
-          <StatusDot online={isOnline(s.last_ping, now)} sleeping={s.power_state === 'sleep'} />
-          <span className="min-w-0 flex-1">
-            <span className="block truncate text-[15px] font-bold text-ink">{s.id}</span>
-            <span className={cn('block truncate text-xs', top ? cn('font-semibold', SEVERITY_TEXT[top.severity]) : 'text-muted')}>
-              {top ? `${top.title}${list.length > 1 ? ` · +${list.length - 1}` : ''}` : group ? config?.name : 'En attente'}
-            </span>
-          </span>
-          <span className="hidden text-xs tabular-nums text-muted sm:block">{timeAgo(s.last_ping, now)}</span>
-          {worst && worst !== 'info' && <span className={cn('h-2.5 w-2.5 flex-shrink-0 rounded-full', worst === 'critical' ? 'bg-red-500' : 'bg-amber-500')} />}
-          <ChevronRight className="h-4.5 w-4.5 flex-shrink-0 text-muted" />
-        </button>
-      </li>
-    );
-  }
-
   function renderScreenSheet(s: AppScreen) {
     const { config, group } = placeOf(s);
     const on = isOnline(s.last_ping, now);
@@ -966,9 +936,9 @@ export default function Maintenance({ focusScreenId = null, groups, configuratio
     const owner = s.user_id ? accounts.find(a => a.id === s.user_id)?.email || 'Compte inconnu' : '—';
     const list = [...issuesOf(s.id)].sort((a, b) => SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity]);
     const toFix = list.filter(i => i.severity !== 'info');
-    const avail = availability(s, events, now, group);
+    const avail = availability(s, journal.events, now, group);
     const pending = !!s.command_id && s.command_id !== s.command_ack;
-    const screenEvents = events.filter(e => e.screen_id === s.id).slice(0, 12);
+    const screenEvents = journal.events.filter(e => e.screen_id === s.id).slice(0, 12);
     const open = group ? isOpenAt(group) : true;
     const hoursDiffer = !!group && (hhmm(s.opening_time) !== hhmm(group.open_time) || hhmm(s.closing_time) !== hhmm(group.close_time));
 
@@ -1298,14 +1268,14 @@ function EventList({
                 <li key={e.id}>
                   <button
                     type="button"
-                    disabled={!onOpen || !e.screen_id}
+                    disabled={!onOpen}
                     onClick={() => onOpen?.(e.screen_id)}
                     className={cn('flex w-full items-start gap-3 px-4 py-2.5 text-left text-sm transition enabled:hover:bg-cream/70', night && 'opacity-60')}
                   >
                     <span className="w-11 flex-shrink-0 pt-px text-xs tabular-nums text-muted">{when}</span>
                     <span className={cn('mt-1.5 h-2 w-2 flex-shrink-0 rounded-full', night ? 'bg-indigo-300' : EVENT_DOT[e.kind])} />
                     <span className="min-w-0 flex-1">
-                      {!compact && <span className="font-bold text-ink">{e.screen_id || 'Serveur'} </span>}
+                      {!compact && <span className="font-bold text-ink">{e.screen_id} </span>}
                       <span className={cn(compact ? 'text-ink' : 'text-muted')}>{eventText(e, groupOf(e.screen_id))}</span>
                     </span>
                   </button>

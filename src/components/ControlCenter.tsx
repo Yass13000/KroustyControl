@@ -22,7 +22,7 @@ import {
 } from 'lucide-react';
 import { isOnline } from '../lib/media';
 import { healthLights, healthOf, networkLight, stabilityLight, worstTone, type Light, type Tone } from '../lib/health';
-import { isWebPlayer, screenVersionCode } from '../lib/playerRelease';
+import { isWebPlayer, screenVersionCode, supports } from '../lib/playerRelease';
 import type { Issue, IssueKind, Severity } from '../lib/diagnostics';
 import type { AppScreen, Configuration } from '../lib/types';
 import { cn } from './ui';
@@ -115,13 +115,14 @@ export function controlTiles({
   const latest = Math.max(0, ...android.map(s => screenVersionCode(s) ?? 0));
   const upToDate = android.filter(s => (screenVersionCode(s) ?? 0) >= latest).length;
   // 7. Veille
-  const sleepIssues = byKinds(['sleep_while_open', 'no_wake', 'scheduler_down']);
-  const sleepIds = screensOf(sleepIssues);
+  const sleepIssues = byKinds(['sleep_while_open', 'awake_while_closed', 'no_wake', 'lit_at_night', 'scheduler_down']);
+  const eligible = screens.filter(s => supports(s, 'power'));
+  const turnsOff = eligible.filter(s => s.screen_off).length;
   // 8. Appareils
   const devIssues = byKinds(['device_health']);
   const devIds = screensOf(devIssues);
 
-  const all: Tile[] = [
+  return [
     {
       key: 'online',
       label: 'En ligne',
@@ -134,8 +135,7 @@ export function controlTiles({
       key: 'network',
       label: 'Réseau',
       icon: net.length ? WifiOff : Wifi,
-      // Sur les écrans mesurés seulement (une coupure d'un écran sans mesure ne fait pas passer sous zéro).
-      value: measured.length ? `${measured.filter(x => !netIds.has(x.s.id)).length}/${measured.length}` : '—',
+      value: measured.length ? `${measured.length - netIds.size}/${measured.length}` : '—',
       tone: net.length ? sevTone(worstSeverity(net)) : measured.length ? 'ok' : 'off',
       match: s => netIds.has(s.id),
     },
@@ -176,12 +176,12 @@ export function controlTiles({
     },
     {
       key: 'sleep',
-      // Écrans en veille pendant l'ouverture ou pas rallumés (n'apparaît qu'en cas de problème).
-      label: 'Veille',
+      // Écrans qui s'éteignent vraiment hors horaires (autorisation donnée sur la TV).
+      label: 'Extinction nuit',
       icon: Moon,
-      value: `${sleepIds.size || sleepIssues.length}`,
-      tone: sleepIssues.length ? sevTone(worstSeverity(sleepIssues)) : 'ok',
-      match: s => sleepIds.has(s.id),
+      value: eligible.length ? `${turnsOff}/${eligible.length}` : '—',
+      tone: sleepIssues.length ? sevTone(worstSeverity(sleepIssues)) : eligible.length ? (turnsOff < eligible.length ? 'warn' : 'ok') : 'off',
+      match: s => (supports(s, 'power') && !s.screen_off) || sleepIssues.some(i => i.screenId === s.id),
     },
     {
       key: 'device',
@@ -192,18 +192,12 @@ export function controlTiles({
       match: s => devIds.has(s.id),
     },
   ];
-  // L'essentiel toujours visible ; murs, médias, veille et santé des TV seulement s'il y a un problème.
-  const CORE = ['online', 'playback', 'network', 'players'];
-  return [
-    ...CORE.map(k => all.find(t => t.key === k)!),
-    ...all.filter(t => !CORE.includes(t.key) && (t.tone === 'warn' || t.tone === 'bad')),
-  ];
 }
 
 /** Grille de tuiles façon centre de contrôle : icône en pastille colorée, donnée en gros dessous. */
 export function ControlCenter({ tiles, active, onSelect }: { tiles: Tile[]; active: string | null; onSelect: (key: string) => void }) {
   return (
-    <div className={cn('grid grid-cols-4 gap-2 sm:gap-3', tiles.length > 4 && 'lg:grid-cols-8')}>
+    <div className="grid grid-cols-4 gap-2 sm:gap-3 lg:grid-cols-8">
       {tiles.map(t => {
         const Icon = t.icon;
         return (
