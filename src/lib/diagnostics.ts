@@ -406,7 +406,19 @@ export function diagnose({ screens, configurations, groups, videos, media, now, 
     if (h) {
       const net = networkLight(h);
       const measuredStab = stabilityLight(h);
-      const stab = serverHiccup ? { ...measuredStab, tone: 'ok' as const } : measuredStab;
+      // TV mise en veille la nuit (dernières 24 h) : la veille coupe le Wi-Fi, ces pertes ne sont pas
+      // un mauvais réseau. On ne juge alors que les échanges réussis, et les pertes au-delà de 10.
+      const dayAgo = now - 24 * 3600 * 1000;
+      const slept = events.some(
+        e =>
+          e.screen_id === s.id &&
+          new Date(e.created_at).getTime() > dayAgo &&
+          ((e.kind === 'power' && e.message !== 'Réveil') || (e.kind === 'outage' && isNightOutage(e, group))),
+      );
+      const okTone = h.ok === undefined ? 'ok' : h.ok < 90 ? 'bad' : h.ok < 98 ? 'warn' : 'ok';
+      const dropTone = (h.drops ?? 0) >= 20 ? 'bad' : (h.drops ?? 0) >= 10 ? 'warn' : 'ok';
+      const nightTone = okTone === 'bad' || dropTone === 'bad' ? 'bad' : okTone === 'warn' || dropTone === 'warn' ? 'warn' : 'ok';
+      const stab = serverHiccup ? { ...measuredStab, tone: 'ok' as const } : slept ? { ...measuredStab, tone: nightTone } : measuredStab;
       if (net.tone !== 'ok' || stab.tone !== 'ok') {
         const bad = net.tone === 'bad' || stab.tone === 'bad';
         add({
