@@ -38,7 +38,8 @@ export type IssueKind =
   | 'device_health'
   | 'wall_sync'
   | 'inactive_screen'
-  | 'server_outage';
+  | 'server_outage'
+  | 'choppy_video';
 
 export interface Issue {
   id: string;
@@ -156,6 +157,7 @@ export const ADVICE: Record<IssueKind, string> = {
   device_health: 'Vider le cache de la TV, ou l’aérer si elle chauffe.',
   wall_sync: 'Les écrans du mur doivent être sur le même réseau (même box, même Wi-Fi).',
   inactive_screen: 'Rallumer la TV si elle sert encore, sinon la retirer de son mur.',
+  choppy_video: 'La TV n’arrive pas à suivre la vidéo : l’exporter en 1080p ou avec un débit plus faible. Une vidéo à 24 images/s s’affiche aussi plus régulièrement en 30 images/s.',
   server_outage: 'Rien à faire sur place : toutes les TV ont perdu le serveur en même temps, puis l’ont retrouvé.',
 };
 
@@ -442,7 +444,31 @@ export function diagnose({ screens, configurations, groups, videos, media, now, 
           detail: `${real.map(l => `${l.label} : ${l.value}`).join(' · ')} · ${where}`,
         });
       }
-      if (h.sync === 's' && h.play !== 'sleep' && (!h.cal || (h.drift ?? 0) > 300)) {
+      // Lecteur 1.23 : images sautées par le décodeur ou cadence affichée trop basse.
+      if (h.fps != null && h.play !== 'sleep') {
+        const low = h.vfps ? h.fps < h.vfps * 0.9 : false;
+        const dropped = (h.fdrop ?? 0) >= 30;
+        if (low || dropped) {
+          add({
+            kind: 'choppy_video',
+            severity: h.vfps && h.fps < h.vfps * 0.75 ? 'critical' : 'warning',
+            screenId: s.id,
+            title: 'Vidéo saccadée',
+            detail: where,
+            more: [h.vfps ? `${h.fps} images/s sur ${h.vfps}` : `${h.fps} images/s`, h.fdrop ? `${h.fdrop} images sautées` : ''].filter(Boolean).join(' · '),
+          });
+        }
+      }
+      if (h.sync === 's' && h.play !== 'sleep' && h.fb && (h.drift ?? 0) <= 300) {
+        // Lecteur 1.22 : les TV ne se voient pas, mais restent calées sur l'heure internet.
+        add({
+          kind: 'wall_sync',
+          severity: 'info',
+          screenId: s.id,
+          title: 'Mur calé par internet',
+          detail: `Les TV ne se voient pas sur le Wi-Fi · ${where}`,
+        });
+      } else if (h.sync === 's' && h.play !== 'sleep' && (!h.cal || (h.drift ?? 0) > 300)) {
         add({
           kind: 'wall_sync',
           severity: 'warning',

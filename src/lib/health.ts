@@ -54,6 +54,16 @@ export interface ScreenHealth {
   boot?: boolean;
   /** Plus long gel en début de boucle depuis le relevé précédent, en ms (lecteur 1.17+) */
   loop?: number;
+  /** Mur calé sur l'heure internet faute de contact entre les TV (lecteur 1.22+) */
+  fb?: boolean;
+  /** Aller-retour de l'heure internet, en ms (lecteur 1.22+) */
+  nrt?: number;
+  /** Images/s affichées, images/s du fichier, images sautées depuis le relevé précédent (lecteur 1.23+) */
+  fps?: number;
+  vfps?: number;
+  fdrop?: number;
+  /** Fréquence de l'écran en Hz (lecteur 1.23+) */
+  hz?: number;
 }
 
 export type Tone = 'ok' | 'warn' | 'bad' | 'off';

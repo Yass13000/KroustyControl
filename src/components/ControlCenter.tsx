@@ -99,13 +99,14 @@ export function controlTiles({
   const netIds = screensOf(net);
   // 3. Lecture
   // Écrans qui ne diffusent pas correctement : erreur de lecture ou aucun média.
-  const playIssues = byKinds(['player_error', 'no_video']);
+  const playIssues = byKinds(['player_error', 'no_video', 'choppy_video']);
   const playErr = new Set([...screensOf(playIssues), ...measured.filter(x => x.h.play === 'error').map(x => x.s.id)]);
   const assigned = online.filter(s => s.configuration_id && s.power_state !== 'sleep');
   const playingOk = assigned.filter(s => !playErr.has(s.id)).length;
   // 4. Murs
   const walls = configurations.filter(c => screens.filter(s => s.configuration_id === c.id).length > 1);
-  const wallIssues = byKinds(['wall_sync', 'duplicate_position', 'out_of_grid', 'format_mismatch']);
+  // Mur calé par internet (info) : il reste synchronisé, la tuile reste verte.
+  const wallIssues = byKinds(['wall_sync', 'duplicate_position', 'out_of_grid', 'format_mismatch']).filter(i => i.severity !== 'info');
   const badWalls = new Set(wallIssues.map(i => i.configId ?? screens.find(s => s.id === i.screenId)?.configuration_id).filter(Boolean));
   // 5. Médias
   const mediaIssues = byKinds(['media_broken', 'heavy_media']);
