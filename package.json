@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "vite build && vite build -c vite.player.config.ts",
+    "build": "vite build && vite build -c vite.player.config.ts && vite build -c vite.decoupe.config.ts",
     "build:dev": "vite build --mode development",
     "lint": "eslint .",
     "preview": "vite preview",
@@ -14,6 +14,7 @@
   "dependencies": {
     "@supabase/supabase-js": "^2.56.0",
     "lucide-react": "^0.462.0",
+    "mediabunny": "^1.66.8",
     "pdfjs-dist": "6.4.299",
     "qrcode-generator": "2.0.4",
     "react": "^18.3.1",
