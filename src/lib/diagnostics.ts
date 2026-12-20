@@ -1,5 +1,5 @@
 // Moteur de diagnostic du parc : analyse les données et liste les problèmes, classés par gravité.
-import { healthLights, healthOf, networkLight, stabilityLight } from './health';
+import { healthLights, healthOf, networkLight, onWallClock, stabilityLight } from './health';
 import { isWebPlayer, screenVersionCode } from './playerRelease';
 import { IMAGE_SECONDS, ONLINE_THRESHOLD_MS, isGoogleDrive, isImageUrl, isOnline, parseFormat, parsePlaylist, timeAgo, transformStorageUrl } from './media';
 import type { AppScreen, Configuration, Group, ScreenEvent, VideoFile } from './types';
@@ -468,6 +468,11 @@ export function diagnose({ screens, configurations, groups, videos, media, now, 
           title: 'Mur calé par internet',
           detail: `Les TV ne se voient pas sur le Wi-Fi · ${where}`,
         });
+      } else if (h.sync === 's' && h.play !== 'sleep' && onWallClock(h)) {
+        // Lecteur 1.25, horloge commune : chaque TV suit l'horaire du mur ; « cal » et « drift » n'ont plus cours.
+        if (Math.abs(h.werr ?? 0) > 300) {
+          add({ kind: 'wall_sync', severity: 'warning', screenId: s.id, title: 'Mur décalé', detail: `Écart ${Math.abs(h.werr ?? 0)} ms · ${where}` });
+        }
       } else if (h.sync === 's' && h.play !== 'sleep' && (!h.cal || (h.drift ?? 0) > 300)) {
         add({
           kind: 'wall_sync',

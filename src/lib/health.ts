@@ -64,7 +64,17 @@ export interface ScreenHealth {
   fdrop?: number;
   /** Fréquence de l'écran en Hz (lecteur 1.23+) */
   hz?: number;
+  /** Mode de calage du mur : « horaire » (horloge commune) ou « ancien » (lecteur 1.25+) */
+  mode?: string;
+  /** Horloge commune en marche, en panne, relais faute de premier écran, écart lecture/horaire en ms (lecteur 1.25+) */
+  wall?: boolean;
+  wallko?: boolean;
+  relais?: boolean;
+  werr?: number;
 }
+
+/** Mur calé par l'horloge commune (lecteur 1.25) : les repères de l'ancien calage (cal, drift) n'ont plus cours. */
+export const onWallClock = (h: ScreenHealth) => h.mode === 'horaire' && !!h.wall && !h.wallko;
 
 export type Tone = 'ok' | 'warn' | 'bad' | 'off';
 
@@ -130,8 +140,11 @@ export function healthLights(h: ScreenHealth): Light[] {
   }
 
   // Synchro du mur
-  if (h.sync === 'm') lights.push({ key: 'sync', label: 'Mur', value: `Maître · ${h.peers ?? 0} écran${(h.peers ?? 0) > 1 ? 's' : ''} suiveur${(h.peers ?? 0) > 1 ? 's' : ''}`, tone: 'ok' });
-  if (h.sync === 's') {
+  if ((h.sync === 's' || h.sync === 'm') && onWallClock(h)) {
+    const e = Math.abs(h.werr ?? 0);
+    lights.push({ key: 'sync', label: 'Mur', value: `Horloge commune · écart ${e} ms`, tone: e > 300 ? 'bad' : e > 100 ? 'warn' : 'ok' });
+  } else if (h.sync === 'm') lights.push({ key: 'sync', label: 'Mur', value: `Maître · ${h.peers ?? 0} écran${(h.peers ?? 0) > 1 ? 's' : ''} suiveur${(h.peers ?? 0) > 1 ? 's' : ''}`, tone: 'ok' });
+  else if (h.sync === 's') {
     if (!h.cal) lights.push({ key: 'sync', label: 'Mur', value: 'Pas de contact avec le maître', tone: h.play === 'sleep' ? 'off' : 'bad' });
     else lights.push({ key: 'sync', label: 'Mur', value: `Synchronisé · écart ${h.drift ?? 0} ms`, tone: (h.drift ?? 0) > 300 ? 'bad' : (h.drift ?? 0) > 100 ? 'warn' : 'ok' });
   }
