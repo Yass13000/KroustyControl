@@ -149,3 +149,29 @@ export function mediaName(campaign: string, format: string, alreadyInSlot: numbe
   const base = `${campaign} · ${FORMAT_SHORT[format] || format}`;
   return alreadyInSlot > 0 ? `${base} · ${alreadyInSlot + 1}` : base;
 }
+
+/* ------------------------------ Diffusion : la bonne version pour chaque mur ------------------------------ */
+
+export type VersionStatus = 'same' | 'swapped' | 'missing';
+
+/**
+ * Version d'un média pour un mur d'un autre format : même campagne, case du format du mur,
+ * même rang dans la case (« Hot · 2×2 · 2 » → « Hot · 1 écran · 2 », sinon la dernière de la case).
+ * Média externe ou de format inconnu : gardé tel quel. Aucune version : gardé, signalé « missing ».
+ */
+export function versionFor<V extends { url: string; album_id: string | null }>(
+  url: string,
+  wallFormat: string,
+  videos: V[],
+  formatOf: (v: V) => string | null,
+): { url: string; status: VersionStatus } {
+  const clean = url.trim();
+  const v = videos.find(x => x.url === clean);
+  const f = v ? formatOf(v) : null;
+  if (!v || !v.album_id || !f || sameWall(f, wallFormat)) return { url: clean, status: 'same' };
+  const inCampaign = videos.filter(x => x.album_id === v.album_id);
+  const rank = inCampaign.filter(x => formatOf(x) === f).indexOf(v);
+  const targets = inCampaign.filter(x => sameWall(formatOf(x), wallFormat));
+  if (targets.length === 0) return { url: clean, status: 'missing' };
+  return { url: targets[Math.min(Math.max(rank, 0), targets.length - 1)].url, status: 'swapped' };
+}

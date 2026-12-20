@@ -5,7 +5,6 @@ import {
   Check,
   Clock,
   Film,
-  FolderOpen,
   Library,
   Link2,
   MonitorPlay,
@@ -23,13 +22,13 @@ import {
 import { sbClient } from '../lib/supabase';
 import Schedules from './Schedules';
 import { albumsForGroups } from '../lib/library';
-import { FORMAT_SHORT, resolveFormat, usageFormats } from '../lib/videoFormat';
+import { FORMAT_SHORT, SLOT_ORDER, resolveFormat, sameWall, usageFormats, versionFor, type VersionStatus } from '../lib/videoFormat';
 import { errorMessage, mustAll, useLibrary, useVideoAnalyses } from '../lib/data';
 import { FORMATS, IMAGE_SECONDS, fileNameFromUrl, isImageUrl, isOnline, isSeparateWall, parseFormat, parsePlaylist, playlistHasImages, transformStorageUrl } from '../lib/media';
 import { supports, supportsImages } from '../lib/playerRelease';
 import type { AppScreen, Configuration, Group, GroupMode } from '../lib/types';
 import { Badge, Button, EmptyState, IconButton, Input, Modal, PageTitle, Segmented, Spinner, StatusDot, Switch, cn, useFeedback } from './ui';
-import { refreshTileMaps } from '../lib/tiles';
+import { readTiles, refreshTileMaps } from '../lib/tiles';
 
 interface BroadcastProps {
   /** Mur à ouvrir directement (depuis le tableau de bord) */
@@ -85,6 +84,7 @@ export default function Broadcast({
   const [videoPickerTarget, setVideoPickerTarget] = useState<string | null>(null);
   const [openedAlbumId, setOpenedAlbumId] = useState<string | null>(null);
   const [justAdded, setJustAdded] = useState<string | null>(null);
+  const [addedCampaign, setAddedCampaign] = useState(false);
 
   const groupById = useMemo(() => new Map(groups.map(g => [g.id, g])), [groups]);
 
@@ -218,6 +218,25 @@ export default function Broadcast({
     setPlaylist(key, list);
   };
 
+  /* ------------------------------ Campagnes : une version par format de mur ------------------------------ */
+
+  const usageByFormat = usageFormats(screens, configurations);
+  const formatOfVideo = (v: (typeof library.videos)[number]) =>
+    resolveFormat(v, { usage: usageByFormat, albumName: library.albums.find(a => a.id === v.album_id)?.name }).format;
+
+  /**
+   * Playlist réellement envoyée à un mur. Plusieurs murs cochés : chacun reçoit la version
+   * de son format dans la même campagne (« Hot · 2×2 » pour le carré, « Hot · 1 écran » pour la vitrine).
+   * Un seul mur : la playlist telle qu'elle a été composée.
+   */
+  const versionsFor = (configId: string): { url: string; status: VersionStatus }[] => {
+    const list = getPlaylist(globalVideoKeyOf(targetConfigIds[0]));
+    const format = configurations.find(c => c.id === configId)?.format;
+    if (selectedCount < 2 || !format) return list.map(url => ({ url, status: 'same' as const }));
+    return list.map(url => versionFor(url, format, library.videos, formatOfVideo));
+  };
+  const playlistForConfig = (configId: string) => transformStorageUrl(versionsFor(configId).map(x => x.url).join(','));
+
   /* ------------------------------ Déploiement ------------------------------ */
 
   const hasEdits = activeEdits.schedule || activeEdits.audio || activeEdits.video;
@@ -266,8 +285,8 @@ export default function Broadcast({
         return screensOf(c).some(s => (separate ? s.total_cols * s.total_rows > 1 : s.total_cols !== cols || s.total_rows !== rows));
       });
       if (geometryDiffers) changes.push('Mode');
-      const globalUrl = transformStorageUrl((attributionInputs[globalVideoKeyOf(src)] || '').trim());
       const differs = targets.some(c => {
+        const globalUrl = playlistForConfig(c.id);
         const perScreen = selectedCount === 1 && modeOf(c.id) === 'per-screen';
         return screensOf(c).some(s => {
           const target = perScreen ? transformStorageUrl((attributionInputs[screenVideoKeyOf(s.id)] || '').trim()) : globalUrl;
@@ -289,7 +308,7 @@ export default function Broadcast({
       if (!config) continue;
       const perScreen = selectedCount === 1 && modeOf(config.id) === 'per-screen';
       for (const s of screens.filter(scr => scr.configuration_id === config.id)) {
-        const playlist = attributionInputs[perScreen ? screenVideoKeyOf(s.id) : globalVideoKeyOf(targetConfigIds[0])];
+        const playlist = perScreen ? attributionInputs[screenVideoKeyOf(s.id)] : playlistForConfig(config.id);
         if (playlistHasImages(playlist) && !supportsImages(s)) blocked.push(s.id);
       }
     }
@@ -319,6 +338,19 @@ export default function Broadcast({
         const ok = await confirm({
           title: 'Écrans pas synchronisés',
           message: `${names(unsynced)} : lecteur 1.15 requis pour démarrer et boucler ensemble. Sans mise à jour, chaque écran joue à son rythme.`,
+          confirmLabel: 'Valider quand même',
+        });
+        if (!ok) return;
+      }
+    }
+    // Plusieurs murs : un média sans version au format d'un mur y serait étiré.
+    if (activeEdits.video && selectedCount > 1) {
+      const missing = targetConfigIds.flatMap(id => versionsFor(id).filter(x => x.status === 'missing').map(() => id));
+      if (missing.length > 0) {
+        const formats = [...new Set(missing.map(id => configurations.find(c => c.id === id)?.format).filter(Boolean))] as string[];
+        const ok = await confirm({
+          title: 'Version manquante',
+          message: `Pas de version ${formats.map(f => FORMAT_SHORT[f] || f).join(', ')} pour ${missing.length} média${missing.length > 1 ? 's' : ''} : ${missing.length > 1 ? 'ils seront étirés' : 'il sera étiré'} sur ces murs.`,
           confirmLabel: 'Valider quand même',
         });
         if (!ok) return;
@@ -370,11 +402,10 @@ export default function Broadcast({
 
       if (activeEdits.video || activeEdits.audio) {
         const restaurantAudioUrl = transformStorageUrl((attributionInputs[audioKeyOf(sourceConfigId)] || '').trim());
-        const globalVideoUrl = transformStorageUrl((attributionInputs[globalVideoKeyOf(sourceConfigId)] || '').trim());
-
         for (const configId of targetConfigIds) {
           const config = configurations.find(c => c.id === configId);
           if (!config) continue;
+          const globalVideoUrl = playlistForConfig(config.id);
 
           const mode = modeOf(config.id);
           const inConfig = screens.filter(s => s.configuration_id === config.id);
@@ -415,11 +446,11 @@ export default function Broadcast({
       // Sans incidence si la migration des programmations n'est pas encore passée.
       if (activeEdits.video) {
         const globalIds = targetConfigIds.filter(id => selectedCount > 1 || modeOf(id) === 'global');
-        if (globalIds.length > 0) {
-          await sbClient
-            .from('configurations')
-            .update({ default_video_url: transformStorageUrl((attributionInputs[globalVideoKeyOf(targetConfigIds[0])] || '').trim()) })
-            .in('id', globalIds);
+        // Une valeur par mur : chacun garde la version de son format.
+        const byUrl = new Map<string, string[]>();
+        globalIds.forEach(id => byUrl.set(playlistForConfig(id), [...(byUrl.get(playlistForConfig(id)) || []), id]));
+        for (const [url, ids] of byUrl) {
+          await sbClient.from('configurations').update({ default_video_url: url }).in('id', ids);
         }
       }
 
@@ -708,6 +739,32 @@ export default function Broadcast({
   } else if (selectedCount > 1) {
     const baseId = targetConfigIds[0];
     const base = configurations.find(c => c.id === baseId);
+    // Ce que reçoit chaque format de mur coché : la version de son format, ou « manque ».
+    const formats = SLOT_ORDER.filter(f => targetConfigIds.some(id => configurations.find(c => c.id === id)?.format === f));
+    const versionSummary =
+      getPlaylist(globalVideoKeyOf(baseId)).length > 0 && formats.length > 0 ? (
+        <div className="space-y-1.5 rounded-2xl border border-line bg-white p-3">
+          {formats.map(f => {
+            const ids = targetConfigIds.filter(id => configurations.find(c => c.id === id)?.format === f);
+            const items = versionsFor(ids[0]);
+            return (
+              <div key={f} className="flex items-start gap-2 py-1">
+                <span className="mt-px flex-shrink-0 rounded-md bg-sand px-1.5 py-0.5 text-[11px] font-black text-ink">{FORMAT_SHORT[f]}</span>
+                <span className="w-14 flex-shrink-0 pt-0.5 text-xs tabular-nums text-muted">
+                  {ids.length} mur{ids.length > 1 ? 's' : ''}
+                </span>
+                <span className="min-w-0 flex-1 space-y-0.5 text-sm">
+                  {items.map((it, i) => (
+                    <span key={`${it.url}-${i}`} className={cn('block truncate', it.status === 'missing' ? 'font-semibold text-amber-700' : 'text-ink')}>
+                      {it.status === 'missing' ? `Manque · ${videoNameByUrl(it.url)}` : videoNameByUrl(it.url)}
+                    </span>
+                  ))}
+                </span>
+              </div>
+            );
+          })}
+        </div>
+      ) : null;
     if (base) {
       workspace = (
         <section className="card space-y-5 border-2 border-dashed border-brand/30 p-5 animate-in fade-in slide-in-from-bottom-2 duration-300">
@@ -726,6 +783,7 @@ export default function Broadcast({
             onToggle={v => setEdit('video', v)}
           >
             {renderPlaylist(globalVideoKeyOf(baseId), '')}
+            {versionSummary}
           </EditSection>
         </section>
       );
@@ -744,9 +802,6 @@ export default function Broadcast({
 
   // Format du mur visé : les vidéos de ce format passent en tête de liste.
   const wallFormat = configurations.find(c => c.id === targetConfigIds[0])?.format;
-  const usageByFormat = usageFormats(screens, configurations);
-  const formatOfVideo = (v: (typeof library.videos)[number]) =>
-    resolveFormat(v, { usage: usageByFormat, albumName: library.albums.find(a => a.id === v.album_id)?.name }).format;
   const pickerVideos = (openedAlbumId ? library.videos.filter(v => v.album_id === openedAlbumId) : [])
     .map(v => ({ v, f: formatOfVideo(v) }))
     .sort((x, y) => Number(!!wallFormat && y.f === wallFormat) - Number(!!wallFormat && x.f === wallFormat))
@@ -755,6 +810,13 @@ export default function Broadcast({
   const targetGroupIds = new Set(targetConfigIds.map(cid => configurations.find(c => c.id === cid)?.group_id).filter((g): g is string => !!g));
   const pickerAlbums = albumsForGroups(library.albums, targetGroupIds).sort((a, b) => a.name.localeCompare(b.name, 'fr'));
   const openedAlbum = library.albums.find(a => a.id === openedAlbumId);
+  // « Ajouter » d'un toucher : les médias de la campagne au format du mur (sinon la plus grande case présente).
+  const campaignMedia = openedAlbumId ? library.videos.filter(v => v.album_id === openedAlbumId) : [];
+  const campaignFormat =
+    (wallFormat && campaignMedia.some(v => sameWall(formatOfVideo(v), wallFormat)) ? wallFormat : null) ||
+    SLOT_ORDER.find(f => campaignMedia.some(v => formatOfVideo(v) === f)) ||
+    null;
+  const campaignPick = campaignFormat ? campaignMedia.filter(v => sameWall(formatOfVideo(v), campaignFormat)) : [];
 
   return (
     <div className="space-y-5">
@@ -878,10 +940,10 @@ export default function Broadcast({
           setVideoPickerTarget(null);
           setOpenedAlbumId(null);
         }}
-        title={openedAlbum ? openedAlbum.name : 'Bibliothèque'}
+        title={openedAlbum ? openedAlbum.name : 'Campagnes'}
         leading={
           openedAlbum ? (
-            <IconButton label="Retour aux dossiers" variant="secondary" onClick={() => setOpenedAlbumId(null)}>
+            <IconButton label="Retour aux campagnes" variant="secondary" onClick={() => setOpenedAlbumId(null)}>
               <ChevronLeft className="h-5 w-5" />
             </IconButton>
           ) : undefined
@@ -905,11 +967,12 @@ export default function Broadcast({
           </div>
         ) : !openedAlbumId ? (
           pickerAlbums.length === 0 ? (
-            <p className="py-8 text-center text-sm text-muted">Aucun dossier</p>
+            <p className="py-8 text-center text-sm text-muted">Aucune campagne</p>
           ) : (
             <div className="space-y-2">
               {pickerAlbums.map(album => {
-                const count = library.videos.filter(v => v.album_id === album.id).length;
+                const media = library.videos.filter(v => v.album_id === album.id);
+                const present = SLOT_ORDER.filter(f => media.some(v => formatOfVideo(v) === f));
                 return (
                   <button
                     key={album.id}
@@ -917,20 +980,47 @@ export default function Broadcast({
                     onClick={() => setOpenedAlbumId(album.id)}
                     className="flex w-full items-center gap-3 rounded-2xl border border-line bg-white p-3.5 text-left transition hover:border-brand/40 hover:bg-brand-50/40 active:scale-[0.99]"
                   >
-                    <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-brand-50 text-brand">
-                      <FolderOpen className="h-5 w-5" />
-                    </span>
                     <span className="min-w-0 flex-1 truncate text-[15px] font-bold text-ink">{album.name}</span>
-                    <Badge>{count}</Badge>
+                    <span className="flex flex-shrink-0 gap-1">
+                      {present.map(f => (
+                        <span
+                          key={f}
+                          className={cn(
+                            'rounded-md px-1.5 py-0.5 text-[11px] font-bold',
+                            wallFormat && sameWall(f, wallFormat) ? 'bg-emerald-100 text-emerald-800' : 'bg-sand text-muted',
+                          )}
+                        >
+                          {FORMAT_SHORT[f]}
+                        </span>
+                      ))}
+                    </span>
+                    <Badge>{media.length}</Badge>
                   </button>
                 );
               })}
             </div>
           )
         ) : pickerVideos.length === 0 ? (
-          <p className="py-8 text-center text-sm text-muted">Dossier vide</p>
+          <p className="py-8 text-center text-sm text-muted">Campagne vide</p>
         ) : (
           <div className="space-y-2">
+            {campaignPick.length > 0 && (
+              <Button
+                block
+                icon={addedCampaign ? <Check className="h-5 w-5" strokeWidth={3} /> : <Plus className="h-5 w-5" />}
+                onClick={() => {
+                  if (!videoPickerTarget) return;
+                  setPlaylist(videoPickerTarget, [...getPlaylist(videoPickerTarget), ...campaignPick.map(v => v.url)]);
+                  setAddedCampaign(true);
+                  setTimeout(() => setAddedCampaign(false), 900);
+                }}
+              >
+                {`Ajouter · ${FORMAT_SHORT[campaignFormat!]}${campaignPick.length > 1 ? ` · ${campaignPick.length}` : ''}`}
+              </Button>
+            )}
+            {wallFormat && campaignPick.length > 0 && campaignFormat !== wallFormat && selectedCount === 1 && (
+              <p className="px-1 text-xs font-semibold text-amber-700">Pas de version {FORMAT_SHORT[wallFormat]}</p>
+            )}
             {pickerVideos.map(video => (
               <button
                 key={video.id}
@@ -957,7 +1047,10 @@ export default function Broadcast({
                     </span>
                   )}
                 </span>
-                <span className="min-w-0 flex-1 truncate text-sm font-bold text-ink">{video.name}</span>
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate text-sm font-bold text-ink">{video.name}</span>
+                  {readTiles(video.tiles) && <span className="block text-[11px] font-semibold text-muted">{readTiles(video.tiles)!.urls.length} morceaux</span>}
+                </span>
                 {(() => {
                   const f = formatOfVideo(video);
                   if (!f) return null;
