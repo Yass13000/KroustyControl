@@ -83,6 +83,9 @@ const generateThumbnail = (url: string, image = false): Promise<string> =>
     video.src = url;
   });
 
+/** Dernière campagne utilisée pour un envoi (proposée par défaut au suivant). */
+const LAST_CAMPAIGN = 'synk-last-campaign';
+
 export default function Videos({ isSuperAdmin, startUpload = false, onPlayVideo, screens = [], configurations = [], groups = [] }: VideosProps) {
   const { toast, confirm } = useFeedback();
   const library = useLibrary();
@@ -211,7 +214,9 @@ export default function Videos({ isSuperAdmin, startUpload = false, onPlayVideo,
   const uploadAlbums = albums.filter(a => access.canManage(a)).sort((a, b) => a.name.localeCompare(b.name, 'fr'));
   /** Ajouter un média : dans le dossier ouvert, sinon le premier dossier modifiable (changeable dans la fenêtre). */
   const openUpload = () => {
-    const target = activeAlbum && access.canManage(activeAlbum) ? activeAlbum : uploadAlbums[0];
+    // Campagne ouverte, sinon la dernière utilisée, sinon la première.
+    const last = uploadAlbums.find(a => a.id === localStorage.getItem(LAST_CAMPAIGN));
+    const target = activeAlbum && access.canManage(activeAlbum) ? activeAlbum : last || uploadAlbums[0];
     if (target) openUploadIn(target.id);
     else if (access.canCreate) {
       toast('Créez d’abord une campagne', 'info');
@@ -522,6 +527,7 @@ export default function Videos({ isSuperAdmin, startUpload = false, onPlayVideo,
           return;
         }
       }
+      localStorage.setItem(LAST_CAMPAIGN, addVideoAlbumId);
       toast(fileIsImage ? 'Image envoyée' : 'Vidéo envoyée');
       closeAddVideo();
       await refresh();

@@ -49,6 +49,9 @@ const widthInScreens = (a: VideoAnalysis | undefined) => {
 export function formatFromShape(a: VideoAnalysis | undefined): string | null {
   const n = widthInScreens(a);
   if (n === null) return null;
+  // Vidéo verticale : un écran (pub téléphone, vitrine en portrait). Un mur en portrait se
+  // reconnaît par son nom (« 2x2 ») ou se choisit d'un toucher.
+  if (a!.height! > a!.width!) return '1x1';
   if (n >= 2 && n <= 4) return `1x${n}`;
   // 16:9 : un écran seul, ou un 2×2 si la définition le justifie (≈ 4K)
   return Math.min(a!.width!, a!.height!) >= 2000 ? '2x2' : '1x1';
