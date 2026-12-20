@@ -10,6 +10,9 @@ import {
   Mp4OutputFormat,
   Output,
   Quality,
+  VideoSample,
+  VideoSampleSink,
+  VideoSampleSource,
 } from 'mediabunny';
 
 export interface SourceInfo {
@@ -111,4 +114,75 @@ export async function encodeTile(
   const buffer = (output.target as BufferTarget).buffer;
   if (!buffer) throw new Error('Fichier vide');
   return { ...tile, blob: new Blob([buffer], { type: 'video/mp4' }), seconds: (performance.now() - started) / 1000 };
+}
+
+/**
+ * Tous les morceaux en un seul passage : la vidéo est décodée UNE fois, chaque image est
+ * découpée (sans copie) et envoyée aux encodeurs des écrans, qui travaillent en parallèle.
+ * Bien plus rapide que de relire la vidéo entière pour chaque écran.
+ * Toutes les images de tous les morceaux portent exactement les mêmes instants.
+ */
+export async function encodeAllTiles(
+  file: File,
+  info: SourceInfo,
+  parts: Tile[],
+  onProgress: (p: number) => void,
+  signal: AbortSignal,
+): Promise<Blob[]> {
+  if (typeof VideoFrame === 'undefined') throw new Error('Découpage rapide indisponible');
+  const input = new Input({ source: new BlobSource(file), formats: ALL_FORMATS });
+  const fps = Math.round(info.fps) || 30;
+  const outs = parts.map(tile => {
+    const output = new Output({ format: new Mp4OutputFormat({ fastStart: 'in-memory' }), target: new BufferTarget() });
+    const source = new VideoSampleSource({
+      codec: 'avc', // lu par toutes les TV
+      bitrate: bitrateFor(tile.crop.width, tile.crop.height, fps),
+      keyFrameInterval: 2,
+      hardwareAcceleration: 'prefer-hardware',
+    });
+    output.addVideoTrack(source, { frameRate: fps });
+    return { tile, output, source };
+  });
+  try {
+    const track = await input.getPrimaryVideoTrack();
+    if (!track) throw new Error('Aucune image dans ce fichier');
+    await Promise.all(outs.map(o => o.output.start()));
+    const duration = info.duration || 1;
+    for await (const sample of new VideoSampleSink(track).samples()) {
+      const frame = sample.toVideoFrame();
+      try {
+        if (signal.aborted) throw new DOMException('Arrêté', 'AbortError');
+        await Promise.all(
+          outs.map(async o => {
+            const { left: x, top: y, width, height } = o.tile.crop;
+            const part = new VideoSample(new VideoFrame(frame, { visibleRect: { x, y, width, height } }), {
+              timestamp: sample.timestamp,
+              duration: sample.duration,
+            });
+            try {
+              await o.source.add(part);
+            } finally {
+              part.close();
+            }
+          }),
+        );
+        onProgress(Math.min(1, (sample.timestamp + sample.duration) / duration));
+      } finally {
+        frame.close();
+        sample.close();
+      }
+    }
+    outs.forEach(o => o.source.close());
+    await Promise.all(outs.map(o => o.output.finalize()));
+    return outs.map(o => {
+      const buffer = (o.output.target as BufferTarget).buffer;
+      if (!buffer) throw new Error('Fichier vide');
+      return new Blob([buffer], { type: 'video/mp4' });
+    });
+  } catch (err) {
+    await Promise.all(outs.map(o => o.output.cancel().catch(() => {})));
+    throw err;
+  } finally {
+    input.dispose?.();
+  }
 }

@@ -2,7 +2,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import ReactDOM from 'react-dom/client';
 import '../index.css';
-import { bitrateFor, encodeTile, readSource, tiles, type SourceInfo, type TileResult } from './split';
+import { bitrateFor, encodeAllTiles, encodeTile, readSource, tiles, type SourceInfo, type TileResult } from '../lib/split';
 
 const mb = (n: number) => `${(n / 1e6).toFixed(n >= 1e7 ? 0 : 1)} Mo`;
 const sec = (n: number) => (n >= 60 ? `${Math.floor(n / 60)} min ${Math.round(n % 60)} s` : `${Math.round(n)} s`);
@@ -33,6 +33,8 @@ function App() {
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState<number[]>([]);
   const [results, setResults] = useState<TileResult[]>([]);
+  // Essai : un seul passage (vidéo lue une fois, écrans en parallèle) ou écran par écran.
+  const [onePass, setOnePass] = useState(true);
   const [error, setError] = useState('');
   const [total, setTotal] = useState(0);
   const cancelRef = useRef<{ cancel?: () => Promise<void> }>({});
@@ -70,8 +72,16 @@ function App() {
     const started = performance.now();
     const done: TileResult[] = [];
     try {
+      if (onePass) {
+        const ctrl = new AbortController();
+        cancelRef.current.cancel = async () => ctrl.abort();
+        const blobs = await encodeAllTiles(file, info, list, (p) => setProgress(list.map(() => p)), ctrl.signal);
+        const secs = (performance.now() - started) / 1000;
+        done.push(...list.map((t, i) => ({ ...t, blob: blobs[i], seconds: secs })));
+        setResults([...done]);
+      }
       // Un morceau après l'autre : un téléphone n'a qu'un nombre limité d'encodeurs vidéo.
-      for (const t of list) {
+      for (const t of onePass ? [] : list) {
         if (stopRef.current) break;
         const r = await encodeTile(
           file,
@@ -155,6 +165,21 @@ function App() {
               </span>
             </div>
           )}
+          <div className="flex min-h-[72px] items-center justify-between border-t border-white/[0.07] px-5">
+            <span className="text-[18px] font-medium">Mode</span>
+            <div className="flex gap-2">
+              {([['Rapide', true], ['Écran par écran', false]] as const).map(([label, v]) => (
+                <button
+                  key={label}
+                  disabled={busy}
+                  onClick={() => setOnePass(v)}
+                  className={`h-10 rounded-full px-4 text-[15px] transition active:scale-[0.98] ${onePass === v ? 'bg-white text-black' : 'bg-[#202024] text-[#9C9CA3]'}`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
         </div>
 
         <div className="mt-6 flex gap-3">

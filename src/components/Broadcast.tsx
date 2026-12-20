@@ -29,6 +29,7 @@ import { FORMATS, IMAGE_SECONDS, fileNameFromUrl, isImageUrl, isOnline, isSepara
 import { supports, supportsImages } from '../lib/playerRelease';
 import type { AppScreen, Configuration, Group, GroupMode } from '../lib/types';
 import { Badge, Button, EmptyState, IconButton, Input, Modal, PageTitle, Segmented, Spinner, StatusDot, Switch, cn, useFeedback } from './ui';
+import { refreshTileMaps } from '../lib/tiles';
 
 interface BroadcastProps {
   /** Mur à ouvrir directement (depuis le tableau de bord) */
@@ -422,6 +423,8 @@ export default function Broadcast({
         }
       }
 
+      // Morceaux par écran : chaque TV du mur reçoit sa table « vidéo → son morceau ».
+      if (activeEdits.video) void refreshTileMaps();
       toast(`Validé · ${pendingChanges.join(', ')}`);
       // Tout est enregistré : plus rien à valider.
       setActiveEdits({ schedule: false, audio: false, video: false });

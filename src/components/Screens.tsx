@@ -9,6 +9,7 @@ import { prepareImage } from '../lib/image';
 import { FORMATS, fileNameFromUrl, isImageUrl, isOnline, isSeparateWall, parseFormat, parsePlaylist, timeAgo, transformStorageUrl } from '../lib/media';
 import type { AppScreen, Configuration, Group, Profile } from '../lib/types';
 import { Badge, Button, EmptyState, IconButton, Input, Modal, PageTitle, Segmented, Select, Spinner, StatusDot, Switch, cn, useFeedback } from './ui';
+import { refreshTileMaps } from '../lib/tiles';
 
 export type { AppScreen } from '../lib/types';
 
@@ -267,7 +268,7 @@ export default function Screens({ focusConfigId = null, groups, configurations, 
         mustAll([
           sbClient.from('screens_config').update({ pos_x: x, pos_y: y }).eq('id', mover.id),
           ...(other ? [sbClient.from('screens_config').update({ pos_x: mover.pos_x, pos_y: mover.pos_y }).eq('id', other.id)] : []),
-        ]),
+        ]).then(() => refreshTileMaps()),
       other ? 'Écrans échangés' : 'Écran déplacé',
     );
   };
@@ -301,6 +302,7 @@ export default function Screens({ focusConfigId = null, groups, configurations, 
           .eq('id', screenId),
       );
       await refreshWallSchedule(configId);
+      void refreshTileMaps();
     }, 'Écran rattaché');
   };
 

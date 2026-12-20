@@ -4,12 +4,12 @@ import { useLayer } from '../lib/layers';
 import { AlertTriangle, Check, CheckCircle2, CloudUpload, Upload, FileText, HardDrive, Image as ImageIcon, ChevronLeft, ChevronRight, ClipboardCopy, Copy, Film, FolderOpen, FolderPlus, Gauge, Link2, Loader2, Pencil, MonitorPlay, Play, Plus, RefreshCw, Search, Trash2, Video, XCircle } from 'lucide-react';
 import { sbClient } from '../lib/supabase';
 import { errorMessage, must, useLibrary, useVideoAnalyses } from '../lib/data';
-import { IMAGE_SECONDS, fileExtension, googleDriveThumbnail, isGoogleDrive, isImageUrl, parsePlaylist, transformStorageUrl } from '../lib/media';
+import { IMAGE_SECONDS, fileExtension, googleDriveThumbnail, isGoogleDrive, isImageUrl, parseFormat, parsePlaylist, transformStorageUrl } from '../lib/media';
 import { imageThumbnail, isImageFile, prepareImage } from '../lib/image';
 import { PDF_MAX_PAGES, isPdfFile, pdfPageCount, pdfToImages, type PdfFit } from '../lib/pdf';
 import type { Album, AppScreen, Configuration, Group, VideoFile } from '../lib/types';
 import { COMMON, libraryAccess, ownerLabel } from '../lib/library';
-import { FORMAT_CODES, FORMAT_SHORT, SOURCE_LABEL, resolveFormat, usageFormats, type FormatSource } from '../lib/videoFormat';
+import { FORMAT_CODES, FORMAT_SHORT, SOURCE_LABEL, mediaName, resolveFormat, slotsFor, storedFileName, usageFormats, type FormatSource } from '../lib/videoFormat';
 import {
   DEFAULT_TARGET,
   analyzeFile,
@@ -28,6 +28,7 @@ import {
 import { formatDuration } from '../lib/diagnostics';
 import { DropboxSetupError, connectUrl, connectWithCode, spaceUsage, type SetupState } from '../lib/dropbox';
 import { SPACE_LABEL, preferredSpace, setPreferredSpace, space2Ready, uploadMedia, type StorageSpace } from '../lib/storage';
+import { cutAndUpload, saveVideoTiles } from '../lib/tiles';
 import { Button, EmptyState, Field, IconButton, Input, Modal, PageTitle, Segmented, Select, Spinner, cn, useFeedback } from './ui';
 
 interface VideosProps {
@@ -174,6 +175,9 @@ export default function Videos({ isSuperAdmin, startUpload = false, onPlayVideo,
   const [newAlbumName, setNewAlbumName] = useState('');
   const [newAlbumGroup, setNewAlbumGroup] = useState<string>('');
   const [addVideoAlbumId, setAddVideoAlbumId] = useState<string | null>(null);
+  // Case de rangement du média envoyé : reconnue (nom, dimensions), ou choisie (case « + » ou à la main).
+  const [uploadFormat, setUploadFormat] = useState<string | null>(null);
+  const [formatChosen, setFormatChosen] = useState(false);
   const [newVideoName, setNewVideoName] = useState('');
   const [newVideoUrl, setNewVideoUrl] = useState('');
   // Espace de stockage des envois : l'admin choisit (mémorisé) ; les gérants restent sur l'Espace 1.
@@ -208,9 +212,9 @@ export default function Videos({ isSuperAdmin, startUpload = false, onPlayVideo,
   /** Ajouter un média : dans le dossier ouvert, sinon le premier dossier modifiable (changeable dans la fenêtre). */
   const openUpload = () => {
     const target = activeAlbum && access.canManage(activeAlbum) ? activeAlbum : uploadAlbums[0];
-    if (target) setAddVideoAlbumId(target.id);
+    if (target) openUploadIn(target.id);
     else if (access.canCreate) {
-      toast('Créez d’abord un dossier', 'info');
+      toast('Créez d’abord une campagne', 'info');
       setShowCreateAlbum(true);
     }
   };
@@ -222,6 +226,19 @@ export default function Videos({ isSuperAdmin, startUpload = false, onPlayVideo,
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [startUpload, loading]);
   const videosOf = (albumId: string) => videos.filter(v => v.album_id === albumId);
+  /** Cases d'une campagne : formats des murs de son restaurant (tous pour la commune) + ceux déjà remplis. */
+  const slotsOf = (album: Album) =>
+    slotsFor(
+      configurations.filter(c => !album.group_id || c.group_id === album.group_id).map(c => c.format),
+      videosOf(album.id).map(v => formatOf(v).format),
+    );
+  const inSlot = (albumId: string, format: string) => videosOf(albumId).filter(v => formatOf(v).format === format);
+  /** Ouvre l'envoi dans une campagne, éventuellement directement dans une case. */
+  const openUploadIn = (albumId: string, format?: string) => {
+    setAddVideoAlbumId(albumId);
+    setUploadFormat(format ?? null);
+    setFormatChosen(!!format);
+  };
   const filteredAlbums = albums.filter(a => a.name.toLowerCase().includes(albumSearchQuery.toLowerCase()));
 
   /* ------------------------------ Actions ------------------------------ */
@@ -237,7 +254,7 @@ export default function Videos({ isSuperAdmin, startUpload = false, onPlayVideo,
   const setAlbumOwner = async (album: Album, groupId: string) => {
     try {
       must(await sbClient.from('albums').update({ group_id: groupId || null }).eq('id', album.id));
-      toast(groupId ? 'Dossier rattaché' : 'Dossier dans la bibliothèque commune');
+      toast(groupId ? 'Campagne rattachée' : 'Campagne dans la bibliothèque commune');
       await refresh();
     } catch (err) {
       const msg = errorMessage(err);
@@ -254,7 +271,7 @@ export default function Videos({ isSuperAdmin, startUpload = false, onPlayVideo,
     setBusy(true);
     try {
       must(await sbClient.from('albums').insert([{ name, group_id: groupId || null }]));
-      toast('Dossier créé');
+      toast('Campagne créée');
       setNewAlbumName('');
       setShowCreateAlbum(false);
       await refresh();
@@ -281,7 +298,7 @@ export default function Videos({ isSuperAdmin, startUpload = false, onPlayVideo,
     if (!ok) return;
     try {
       must(await sbClient.from('albums').delete().eq('id', album.id));
-      toast('Dossier supprimé');
+      toast('Campagne supprimée');
       if (activeAlbumId === album.id) setActiveAlbumId(null);
       await refresh();
     } catch (err) {
@@ -289,7 +306,29 @@ export default function Videos({ isSuperAdmin, startUpload = false, onPlayVideo,
     }
   };
 
+  // Format reconnu dès que le fichier est lu (nom du fichier ou de la campagne, puis dimensions).
+  useEffect(() => {
+    if (!addVideoAlbumId || formatChosen) return;
+    const album = albumOf(addVideoAlbumId);
+    const slots = album ? slotsOf(album) : ['1x1'];
+    const analysis = pdfPages !== null ? undefined : fileAnalysis || undefined;
+    const found = file
+      ? resolveFormat({ id: '', album_id: addVideoAlbumId, name: file.name, url: '' }, { analysis, albumName: album?.name }).format
+      : null;
+    setUploadFormat(found || slots[0]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [addVideoAlbumId, file, fileAnalysis, pdfPages, formatChosen]);
+
+  /** Nom rangé du prochain média de la case choisie (« Hot · 2×2 »). */
+  const autoName = () => {
+    const album = albumOf(addVideoAlbumId);
+    const f = uploadFormat || '1x1';
+    return album ? mediaName(album.name, f, inSlot(album.id, f).length) : 'Média';
+  };
+
   const closeAddVideo = () => {
+    setUploadFormat(null);
+    setFormatChosen(false);
     setPdfPages(null);
     setFileIsImage(false);
     abortRef.current?.abort();
@@ -363,7 +402,6 @@ export default function Videos({ isSuperAdmin, startUpload = false, onPlayVideo,
     setFileIsImage(false);
     setPdfPages(null);
     if (!f) return;
-    if (!newVideoName.trim()) setNewVideoName(f.name.replace(/\.[^.]+$/, ''));
     if (isPdfFile(f)) {
       try {
         setPdfPages(await pdfPageCount(f));
@@ -389,22 +427,25 @@ export default function Videos({ isSuperAdmin, startUpload = false, onPlayVideo,
   };
 
   /** Ajoute la vidéo à la bibliothèque (avec miniature si possible). */
-  const insertVideo = async (name: string, url: string, size: string, thumbSource = url, analysis?: VideoAnalysis | null) => {
+  const insertVideo = async (name: string, url: string, size: string, thumbSource = url, analysis?: VideoAnalysis | null): Promise<string | null> => {
     const thumbnail = await generateThumbnail(thumbSource, isImageUrl(url));
     // Format de mur déduit dès l'ajout (nom de la vidéo ou du dossier, puis dimensions).
-    const { format } = resolveFormat({ id: '', album_id: addVideoAlbumId || '', name, url }, { analysis: analysis || undefined, albumName: albumOf(addVideoAlbumId)?.name });
+    // Toujours enregistré : chaque média a sa case (format), jamais « à deviner ».
+    const format = uploadFormat || resolveFormat({ id: '', album_id: addVideoAlbumId || '', name, url }, { analysis: analysis || undefined, albumName: albumOf(addVideoAlbumId)?.name }).format;
     const base = { album_id: addVideoAlbumId, name, url, size };
-    let { error } = await sbClient.from('videos').insert([{ ...base, thumbnail: thumbnail || null, format }]);
+    const insert = (row: Record<string, unknown>) => sbClient.from('videos').insert([row]).select('id').single();
+    let { data, error } = await insert({ ...base, thumbnail: thumbnail || null, format });
     // Compatibilité : base sans colonne « format » ou « thumbnail » (migration non passée).
-    if (error && error.message.includes('format')) ({ error } = await sbClient.from('videos').insert([{ ...base, thumbnail: thumbnail || null }]));
-    if (error && error.message.includes('thumbnail')) ({ error } = await sbClient.from('videos').insert([base]));
+    if (error && error.message.includes('format')) ({ data, error } = await insert({ ...base, thumbnail: thumbnail || null }));
+    if (error && error.message.includes('thumbnail')) ({ data, error } = await insert(base));
     if (error) throw error;
+    return (data as { id: string } | null)?.id ?? null;
   };
 
   /** PDF : chaque page est convertie en image puis envoyée, dans l'ordre. */
   const handleUploadPdf = async () => {
     if (!access.canManage(albumOf(addVideoAlbumId)) || !addVideoAlbumId || !file) return;
-    const base = newVideoName.trim() || file.name.replace(/\.pdf$/i, '');
+    const base = newVideoName.trim() || autoName();
     setBusy(true);
     const controller = new AbortController();
     abortRef.current = controller;
@@ -445,16 +486,42 @@ export default function Videos({ isSuperAdmin, startUpload = false, onPlayVideo,
   const handleUploadFile = async () => {
     if (pdfPages !== null) return handleUploadPdf();
     if (!access.canManage(albumOf(addVideoAlbumId)) || !addVideoAlbumId || !file) return;
-    const name = newVideoName.trim() || file.name;
+    const name = newVideoName.trim() || autoName();
+    const format = uploadFormat || '1x1';
+    // Fichier rangé sous un nom propre : campagne-format-date (le stockage se lit comme la bibliothèque).
+    const stored = new File([file], storedFileName(albumOf(addVideoAlbumId)?.name || 'media', format, file.name), { type: file.type });
     setBusy(true);
     const controller = new AbortController();
     abortRef.current = controller;
     const localUrl = URL.createObjectURL(file);
+    // Média de mur : découpé automatiquement, un fichier par écran (après l'envoi de l'original).
+    const wall = parseFormat(format);
+    const split = wall.rows * wall.cols > 1 && (fileIsImage || !!fileAnalysis?.ok);
+    // Écran du téléphone gardé allumé pendant le découpage (sinon tout se met en pause).
+    const lock = await (navigator as Navigator & { wakeLock?: { request: (t: 'screen') => Promise<{ release: () => Promise<void> }> } })
+      .wakeLock?.request('screen').catch(() => null);
     try {
-      const url = await uploadMedia(storage, file, setProgress, controller.signal);
+      const url = await uploadMedia(storage, stored, p => setProgress(split ? p * 0.3 : p), controller.signal);
       // L'analyse faite avant l'envoi est réutilisée : aucune requête de plus.
       if (fileAnalysis?.ok && !fileIsImage) writeCache({ ...readCache(), [url]: fileAnalysis });
-      await insertVideo(name, url, megabytes(file.size), localUrl, fileAnalysis);
+      const id = await insertVideo(name, url, megabytes(file.size), localUrl, fileAnalysis);
+      if (split && id) {
+        try {
+          const tiles = await cutAndUpload(stored, fileIsImage, wall.cols, wall.rows, storage, (n, total, p) => {
+            setPdfStep(`Écran ${n}/${total} · ${Math.round((0.3 + p * 0.7) * 100)} %`);
+            setProgress(0.3 + p * 0.7);
+          }, controller.signal);
+          await saveVideoTiles(id, tiles);
+        } catch (err) {
+          // L'original est bien envoyé : le mur le lira comme avant, recadré par chaque TV.
+          if (controller.signal.aborted) throw err;
+          console.warn('Découpage impossible :', err);
+          toast('Envoyée · découpage impossible sur cet appareil', 'error');
+          closeAddVideo();
+          await refresh();
+          return;
+        }
+      }
       toast(fileIsImage ? 'Image envoyée' : 'Vidéo envoyée');
       closeAddVideo();
       await refresh();
@@ -462,6 +529,8 @@ export default function Videos({ isSuperAdmin, startUpload = false, onPlayVideo,
       toast(err instanceof Error ? err.message : errorMessage(err), 'error');
       setProgress(null);
     } finally {
+      void lock?.release().catch(() => {});
+      setPdfStep(null);
       URL.revokeObjectURL(localUrl);
       abortRef.current = null;
       setBusy(false);
@@ -470,9 +539,9 @@ export default function Videos({ isSuperAdmin, startUpload = false, onPlayVideo,
 
   const handleAddVideoLink = async () => {
     if (!access.canManage(albumOf(addVideoAlbumId)) || !addVideoAlbumId) return;
-    const name = newVideoName.trim();
+    const name = newVideoName.trim() || autoName();
     const rawUrl = newVideoUrl.trim();
-    if (!name || !rawUrl) return;
+    if (!rawUrl) return;
 
     setBusy(true);
     try {
@@ -525,7 +594,7 @@ export default function Videos({ isSuperAdmin, startUpload = false, onPlayVideo,
     if (!album || !name || name === album.name) return;
     try {
       must(await sbClient.from('albums').update({ name }).eq('id', album.id));
-      toast('Dossier renommé');
+      toast('Campagne renommée');
       await refresh();
     } catch (err) {
       toast(errorMessage(err), 'error');
@@ -577,7 +646,7 @@ export default function Videos({ isSuperAdmin, startUpload = false, onPlayVideo,
               </Button>
             )}
             {access.canCreate && (
-              <IconButton label="Nouveau dossier" variant="secondary" onClick={() => setShowCreateAlbum(true)}>
+              <IconButton label="Nouvelle campagne" variant="secondary" onClick={() => setShowCreateAlbum(true)}>
                 <FolderPlus className="h-5 w-5" />
               </IconButton>
             )}
@@ -590,7 +659,7 @@ export default function Videos({ isSuperAdmin, startUpload = false, onPlayVideo,
           value={libView}
           onChange={setLibView}
           options={[
-            { value: 'albums', label: 'Dossiers' },
+            { value: 'albums', label: 'Campagnes' },
             { value: 'all', label: 'Toutes' },
             { value: 'check', label: toOptimize.length ? `À optimiser · ${toOptimize.length}` : 'À optimiser' },
           ]}
@@ -655,7 +724,7 @@ export default function Videos({ isSuperAdmin, startUpload = false, onPlayVideo,
                   <VideoCard
                     key={v.id}
                     video={v}
-                    albumLabel={albumName(v.album_id) || 'Sans dossier'}
+                    albumLabel={albumName(v.album_id) || 'Sans campagne'}
                     usedOn={usage.get(v.url) || []}
                     quality={qualityOf(v.url)}
                     format={formatOf(v)}
@@ -677,32 +746,57 @@ export default function Videos({ isSuperAdmin, startUpload = false, onPlayVideo,
       ) : albums.length === 0 ? (
         <EmptyState
           icon={<FolderOpen className="h-6 w-6" />}
-          title="Aucun dossier"
+          title="Aucune campagne"
         />
       ) : filteredAlbums.length === 0 ? (
         <EmptyState icon={<Search className="h-6 w-6" />} title="Aucun résultat" />
       ) : (
-        <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+        <div className="space-y-3">
           {filteredAlbums.map(album => {
             const list = videosOf(album.id);
+            const slots = slotsOf(album);
+            const canAdd = access.canManage(album);
+            const playing = list.some(v => (usage.get(v.url) || []).length > 0);
             return (
-              <div key={album.id} className="card group flex items-center gap-2 p-3 pr-2 transition hover:border-brand/40 hover:shadow-lift">
-                <button type="button" onClick={() => setActiveAlbumId(album.id)} className="flex min-w-0 flex-1 items-center gap-4 text-left">
-                  <AlbumCover videos={list} />
+              <div key={album.id} className="card p-4">
+                <button type="button" onClick={() => setActiveAlbumId(album.id)} className="group flex w-full items-center gap-2 text-left">
                   <span className="min-w-0 flex-1">
-                    <span className="block truncate text-[15px] font-extrabold uppercase tracking-wide text-ink transition group-hover:text-brand-800">{album.name}</span>
+                    <span className="block truncate text-[17px] font-extrabold text-ink transition group-hover:text-brand-800">{album.name}</span>
                     <span className="block truncate text-xs text-muted">
                       {showOwner && `${ownerLabel(album, groups)} · `}
-                      <span className="font-bold tabular-nums">{list.length}</span> média{list.length > 1 ? 's' : ''}
+                      {playing ? 'diffusée' : 'en réserve'}
                     </span>
                   </span>
                   <ChevronRight className="h-5 w-5 flex-shrink-0 text-muted transition group-hover:translate-x-0.5" />
                 </button>
-                {access.canManage(album) && (
-                  <IconButton label={`Supprimer ${album.name}`} variant="danger" onClick={() => handleDeleteAlbum(album)}>
-                    <Trash2 className="h-4.5 w-4.5" />
-                  </IconButton>
-                )}
+                <div className="mt-3 grid grid-cols-3 gap-2 sm:flex sm:flex-wrap">
+                  {slots.map(f => {
+                    const items = inSlot(album.id, f);
+                    return (
+                      <div key={f} className="min-w-0 sm:w-40">
+                        {items.length > 0 ? (
+                          <button type="button" onClick={() => setActiveAlbumId(album.id)} className="relative block aspect-video w-full overflow-hidden rounded-xl border border-line bg-ink/90" aria-label={`${album.name} · ${FORMAT_SHORT[f]}`}>
+                            <VideoThumb video={items.find(v => v.thumbnail) || items[0]} />
+                            {items.length > 1 && (
+                              <span className="absolute bottom-1 right-1 rounded-full bg-ink/80 px-1.5 text-[11px] font-bold tabular-nums text-white">{items.length}</span>
+                            )}
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={!canAdd}
+                            onClick={() => openUploadIn(album.id, f)}
+                            className="flex aspect-video w-full items-center justify-center rounded-xl border-2 border-dashed border-line text-muted transition hover:border-brand/50 hover:text-brand disabled:pointer-events-none"
+                            aria-label={`Ajouter ${FORMAT_SHORT[f]} à ${album.name}`}
+                          >
+                            {canAdd && <Plus className="h-5 w-5" />}
+                          </button>
+                        )}
+                        <span className="mt-1 block truncate text-[12px] text-muted">{FORMAT_SHORT[f]}</span>
+                      </div>
+                    );
+                  })}
+                </div>
               </div>
             );
           })}
@@ -726,7 +820,7 @@ export default function Videos({ isSuperAdmin, startUpload = false, onPlayVideo,
                       saveAlbumName();
                     }}
                   >
-                    <Input autoFocus value={albumRename} onChange={e => setAlbumRename(e.target.value)} aria-label="Nom du dossier" className="h-10 text-base font-bold" />
+                    <Input autoFocus value={albumRename} onChange={e => setAlbumRename(e.target.value)} aria-label="Nom de la campagne" className="h-10 text-base font-bold" />
                     <IconButton type="submit" label="Enregistrer le nom" variant="secondary" disabled={!albumRename.trim() || albumRename.trim() === activeAlbum.name}>
                       <Check className="h-5 w-5 text-brand" />
                     </IconButton>
@@ -735,7 +829,7 @@ export default function Videos({ isSuperAdmin, startUpload = false, onPlayVideo,
                   <h2 className="flex min-w-0 items-center gap-1 text-lg font-extrabold uppercase tracking-wide text-ink">
                     <span className="truncate">{activeAlbum.name}</span>
                     {access.canManage(activeAlbum) && (
-                      <IconButton label="Renommer le dossier" size="sm" onClick={() => setAlbumRename(activeAlbum.name)}>
+                      <IconButton label="Renommer la campagne" size="sm" onClick={() => setAlbumRename(activeAlbum.name)}>
                         <Pencil className="h-4 w-4" />
                       </IconButton>
                     )}
@@ -747,7 +841,7 @@ export default function Videos({ isSuperAdmin, startUpload = false, onPlayVideo,
                 <Select
                   value={activeAlbum.group_id || ''}
                   onChange={e => setAlbumOwner(activeAlbum, e.target.value)}
-                  aria-label="Restaurant du dossier"
+                  aria-label="Restaurant de la campagne"
                   className="hidden w-48 sm:block [&_select]:h-10 [&_select]:text-sm"
                 >
                   <option value="">Commune</option>
@@ -759,42 +853,65 @@ export default function Videos({ isSuperAdmin, startUpload = false, onPlayVideo,
                 </Select>
               )}
               {access.canManage(activeAlbum) && (
-                <IconButton label="Ajouter un média" variant="secondary" onClick={() => setAddVideoAlbumId(activeAlbum.id)}>
-                  <Plus className="h-5 w-5" />
-                </IconButton>
+                <>
+                  <IconButton label="Ajouter un média" variant="secondary" onClick={() => openUploadIn(activeAlbum.id)}>
+                    <Plus className="h-5 w-5" />
+                  </IconButton>
+                  <IconButton label={`Supprimer ${activeAlbum.name}`} variant="danger" onClick={() => handleDeleteAlbum(activeAlbum)}>
+                    <Trash2 className="h-4.5 w-4.5" />
+                  </IconButton>
+                </>
               )}
             </div>
           </div>
 
           <div className="mx-auto max-w-4xl px-4 pb-40 pt-5">
-            {videosOf(activeAlbum.id).length > 0 && <div className="mb-4">{formatChips(videosOf(activeAlbum.id))}</div>}
-            {videosOf(activeAlbum.id).filter(matchFormat).length === 0 ? (
-              <EmptyState
-                icon={<Video className="h-6 w-6" />}
-                title="Dossier vide"
-              />
-            ) : (
-              <div className="grid grid-cols-2 gap-3 md:grid-cols-3">
-                {videosOf(activeAlbum.id).filter(matchFormat).map(v => (
-                  <VideoCard
-                    key={v.id}
-                    video={v}
-                    usedOn={usage.get(v.url) || []}
-                    quality={qualityOf(v.url)}
-                    format={formatOf(v)}
-                    onInspect={() => setInspectId(v.id)}
-                    canEdit={access.canManage(albumOf(v.album_id))}
-                    onPlay={() => onPlayVideo(v.url)}
-                    onEdit={() => openEdit(v)}
-                  />
-                ))}
-              </div>
-            )}
-            {access.canManage(activeAlbum) && (
-              <Button block size="lg" variant="soft" className="mt-5" icon={<Upload className="h-5 w-5" />} onClick={() => setAddVideoAlbumId(activeAlbum.id)}>
-                Ajouter un média
-              </Button>
-            )}
+            {(() => {
+              const canAdd = access.canManage(activeAlbum);
+              const slots = slotsOf(activeAlbum);
+              const unsorted = videosOf(activeAlbum.id).filter(v => !formatOf(v).format);
+              const card = (v: VideoFile) => (
+                <VideoCard
+                  key={v.id}
+                  video={v}
+                  usedOn={usage.get(v.url) || []}
+                  quality={qualityOf(v.url)}
+                  format={formatOf(v)}
+                  onInspect={() => setInspectId(v.id)}
+                  canEdit={access.canManage(albumOf(v.album_id))}
+                  onPlay={() => onPlayVideo(v.url)}
+                  onEdit={() => openEdit(v)}
+                />
+              );
+              return (
+                <div className="space-y-6">
+                  {slots.map(f => (
+                    <section key={f}>
+                      <h3 className="mb-2 text-[15px] font-extrabold text-ink">{FORMAT_SHORT[f]}</h3>
+                      <div className="grid grid-cols-2 gap-3 md:grid-cols-3">
+                        {inSlot(activeAlbum.id, f).map(card)}
+                        {canAdd && (
+                          <button
+                            type="button"
+                            onClick={() => openUploadIn(activeAlbum.id, f)}
+                            className="flex min-h-[7rem] items-center justify-center rounded-2xl border-2 border-dashed border-line text-muted transition hover:border-brand/50 hover:text-brand"
+                            aria-label={`Ajouter ${FORMAT_SHORT[f]}`}
+                          >
+                            <Plus className="h-6 w-6" />
+                          </button>
+                        )}
+                      </div>
+                    </section>
+                  ))}
+                  {unsorted.length > 0 && (
+                    <section>
+                      <h3 className="mb-2 text-[15px] font-extrabold text-ink">À classer</h3>
+                      <div className="grid grid-cols-2 gap-3 md:grid-cols-3">{unsorted.map(card)}</div>
+                    </section>
+                  )}
+                </div>
+              );
+            })()}
           </div>
         </div>,
         document.body,
@@ -901,9 +1018,9 @@ export default function Videos({ isSuperAdmin, startUpload = false, onPlayVideo,
                 <Field label="Nom" htmlFor="edit-name">
                   <Input id="edit-name" value={editName} onChange={e => setEditName(e.target.value)} maxLength={80} />
                 </Field>
-                <Field label="Dossier" htmlFor="edit-album">
+                <Field label="Campagne" htmlFor="edit-album">
                   <Select id="edit-album" value={editAlbum} onChange={e => setEditAlbum(e.target.value)}>
-                    {!editAlbum && <option value="">Sans dossier</option>}
+                    {!editAlbum && <option value="">Sans campagne</option>}
                     {albums
                       .filter(a => access.canManage(a))
                       .map(a => (
@@ -939,7 +1056,7 @@ export default function Videos({ isSuperAdmin, startUpload = false, onPlayVideo,
           setNewAlbumName('');
         }}
         size="sm"
-        title="Nouveau dossier"
+        title="Nouvelle campagne"
         footer={
           <div className="flex gap-2">
             <Button
@@ -995,7 +1112,7 @@ export default function Videos({ isSuperAdmin, startUpload = false, onPlayVideo,
                 {pdfStep ?? (progress !== null ? `${Math.round(progress * 100)} %` : pdfPages ? `Envoyer ${Math.min(pdfPages, PDF_MAX_PAGES)} page${pdfPages > 1 ? 's' : ''}` : 'Envoyer')}
               </Button>
             ) : (
-              <Button block loading={busy} disabled={!newVideoName.trim() || !newVideoUrl.trim()} onClick={handleAddVideoLink}>
+              <Button block loading={busy} disabled={!newVideoUrl.trim()} onClick={handleAddVideoLink}>
                 {busy ? 'Ajout…' : 'Ajouter'}
               </Button>
             )}
@@ -1045,18 +1162,36 @@ export default function Videos({ isSuperAdmin, startUpload = false, onPlayVideo,
             />
           )}
 
-          {uploadAlbums.length > 1 && (
-            <Select value={addVideoAlbumId || ''} onChange={e => setAddVideoAlbumId(e.target.value)} aria-label="Dossier" disabled={busy}>
-              {uploadAlbums.map(a => (
-                <option key={a.id} value={a.id}>
-                  {a.name}
-                  {showOwner ? ` · ${ownerLabel(a, groups)}` : ''}
-                </option>
-              ))}
-            </Select>
-          )}
+          <Select value={addVideoAlbumId || ''} onChange={e => setAddVideoAlbumId(e.target.value)} aria-label="Campagne" disabled={busy || uploadAlbums.length < 2}>
+            {uploadAlbums.map(a => (
+              <option key={a.id} value={a.id}>
+                {a.name}
+                {showOwner ? ` · ${ownerLabel(a, groups)}` : ''}
+              </option>
+            ))}
+          </Select>
 
-          <Input id="video-name" value={newVideoName} onChange={e => setNewVideoName(e.target.value)} placeholder="Nom" aria-label="Nom" disabled={busy} />
+          {(() => {
+            const album = albumOf(addVideoAlbumId);
+            const slots = album ? slotsOf(album) : ['1x1'];
+            const options = uploadFormat && !slots.includes(uploadFormat) ? [...slots, uploadFormat] : slots;
+            return (
+              <div className="no-scrollbar -mx-1 overflow-x-auto px-1">
+                <Segmented
+                  size="sm"
+                  value={uploadFormat || options[0]}
+                  disabled={busy}
+                  onChange={f => {
+                    setUploadFormat(f);
+                    setFormatChosen(true);
+                  }}
+                  options={options.map(f => ({ value: f, label: FORMAT_SHORT[f] }))}
+                />
+              </div>
+            );
+          })()}
+
+          <Input id="video-name" value={newVideoName} onChange={e => setNewVideoName(e.target.value)} placeholder={autoName()} aria-label="Nom" disabled={busy} />
 
           {addMode === 'file' ? (
             storage === 'space2' && space2Ok === false ? (
@@ -1287,31 +1422,6 @@ function VideoThumb({ video, className, dead }: { video: VideoFile; className?: 
     <span className="flex h-full w-full flex-col items-center justify-center gap-1 bg-gradient-to-br from-brand-100 to-cream text-brand">
       <Video className="h-6 w-6" />
       <span className="rounded bg-white/80 px-1.5 text-[10px] font-black tracking-wide text-brand-800">{fileExtension(video.name)}</span>
-    </span>
-  );
-}
-
-function AlbumCover({ videos }: { videos: VideoFile[] }) {
-  const cover = videos.find(v => v.thumbnail) || videos[0];
-  return (
-    <span className="relative block h-14 w-20 flex-shrink-0">
-      {videos.length > 1 && <span className="absolute inset-0 translate-x-1.5 translate-y-1 rotate-3 rounded-xl border border-sand bg-brand-800/15" />}
-      {videos.length > 0 && <span className="absolute inset-0 -rotate-2 rounded-xl border border-sand bg-brand/10" />}
-      <span className="absolute inset-0 overflow-hidden rounded-xl border border-line bg-cream shadow-sm">
-        {/* Icône de fond : visible tant que l'aperçu n'est pas chargé (ou indisponible). */}
-        <span className="absolute inset-0 flex items-center justify-center text-brand/30">
-          <FolderOpen className="h-6 w-6" />
-        </span>
-        {cover ? (
-          <span className="relative block h-full w-full">
-            <VideoThumb video={cover} />
-          </span>
-        ) : (
-          <span className="flex h-full w-full items-center justify-center text-brand/40">
-            <FolderOpen className="h-6 w-6" />
-          </span>
-        )}
-      </span>
     </span>
   );
 }

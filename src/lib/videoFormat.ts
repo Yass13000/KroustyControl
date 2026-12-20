@@ -111,3 +111,38 @@ export const sameWall = (a: string | null, b: string) => {
   const y = parseFormat(b);
   return x.rows === y.rows && x.cols === y.cols;
 };
+
+/* ------------------------------ Rangement : campagne › format ------------------------------ */
+
+/** Ordre fixe des cases d'une campagne : du plus grand mur à l'écran seul. */
+export const SLOT_ORDER = ['2x2', '1x4', '1x3', '1x2', '1x1'];
+
+/** Cases d'une campagne : formats des murs du restaurant + formats déjà présents, dans l'ordre fixe. */
+export function slotsFor(wallFormats: Iterable<string | null | undefined>, present: Iterable<string | null | undefined>): string[] {
+  const s = new Set<string>();
+  for (const f of wallFormats) if (f && SLOT_ORDER.includes(f)) s.add(f);
+  for (const f of present) if (f && SLOT_ORDER.includes(f)) s.add(f);
+  return s.size ? SLOT_ORDER.filter(f => s.has(f)) : ['1x1'];
+}
+
+const slug = (s: string) =>
+  s
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 40) || 'media';
+
+/** Nom de fichier rangé : « hot-2x2-20261220.mp4 » (campagne, format, date d'envoi). */
+export function storedFileName(campaign: string, format: string, original: string, now = new Date()): string {
+  const ext = (original.match(/\.([a-z0-9]{2,5})$/i)?.[1] || 'mp4').toLowerCase();
+  const d = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}${String(now.getDate()).padStart(2, '0')}`;
+  return `${slug(campaign)}-${format}-${d}.${ext}`;
+}
+
+/** Nom affiché d'un média : « Hot · 2×2 », puis « Hot · 2×2 · 2 » s'il y en a déjà un dans la case. */
+export function mediaName(campaign: string, format: string, alreadyInSlot: number): string {
+  const base = `${campaign} · ${FORMAT_SHORT[format] || format}`;
+  return alreadyInSlot > 0 ? `${base} · ${alreadyInSlot + 1}` : base;
+}

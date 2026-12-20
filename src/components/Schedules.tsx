@@ -6,6 +6,7 @@ import { isImageUrl, parsePlaylist } from '../lib/media';
 import { supportsImages } from '../lib/playerRelease';
 import type { Album, VideoFile, AppScreen } from '../lib/types';
 import { Badge, Button, IconButton, Modal, Switch, cn, useFeedback } from './ui';
+import { refreshTileMaps } from '../lib/tiles';
 
 /**
  * Programmation des playlists d'un mur (midi, soir, week-end…).
@@ -99,6 +100,8 @@ export default function Schedules({
     if (error) {
       toast(errorMessage(error), 'error');
       load();
+    } else if (patch.video_url !== undefined) {
+      void refreshTileMaps();
     }
   };
 
