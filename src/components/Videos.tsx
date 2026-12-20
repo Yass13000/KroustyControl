@@ -28,7 +28,7 @@ import {
 import { formatDuration } from '../lib/diagnostics';
 import { DropboxSetupError, connectUrl, connectWithCode, spaceUsage, type SetupState } from '../lib/dropbox';
 import { SPACE_LABEL, preferredSpace, setPreferredSpace, space2Ready, uploadMedia, type StorageSpace } from '../lib/storage';
-import { cutAndUpload, saveVideoTiles } from '../lib/tiles';
+import { cutAndUpload, readTiles, saveVideoTiles } from '../lib/tiles';
 import { Button, EmptyState, Field, IconButton, Input, Modal, PageTitle, Segmented, Select, Spinner, cn, useFeedback } from './ui';
 
 interface VideosProps {
@@ -987,6 +987,28 @@ export default function Videos({ isSuperAdmin, startUpload = false, onPlayVideo,
                     </div>
                   );
                 })()}
+                {(() => {
+                  const t = readTiles(v.tiles);
+                  if (!t) return null;
+                  return (
+                    <div className="rounded-2xl border border-line p-3">
+                      <p className="mb-2 text-sm font-bold text-ink">{t.urls.length} morceaux</p>
+                      <div className="grid gap-1.5" style={{ gridTemplateColumns: `repeat(${t.cols}, minmax(0, 1fr))` }}>
+                        {t.urls.map((u, i) => (
+                          <button
+                            key={u}
+                            type="button"
+                            onClick={() => onPlayVideo(u)}
+                            className="flex h-11 items-center justify-center gap-1 rounded-xl bg-sand text-xs font-bold text-ink transition hover:bg-brand-50"
+                          >
+                            <Play className="h-3.5 w-3.5 fill-brand text-brand" />
+                            Écran {i + 1}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  );
+                })()}
                 <QualitySheet analysis={a} pending={analyses.pending.has(v.url)} target={target} walls={targets.get(v.url)?.walls || []} alone={soloOnly.has(v.url)} />
               </div>
             )}
@@ -1330,10 +1352,12 @@ function VideoCard({
   onPlay: () => void;
   onEdit: () => void;
 }) {
+  const tiles = readTiles(video.tiles);
   return (
     <div className="card group overflow-hidden p-2">
       <div className="relative aspect-video overflow-hidden rounded-2xl bg-ink">
         <VideoThumb video={video} dead={quality === 'unknown'} />
+        {tiles && <TileGrid cols={tiles.cols} rows={tiles.rows} />}
         <button
           type="button"
           onClick={onPlay}
@@ -1406,10 +1430,29 @@ function VideoCard({
               {FORMAT_SHORT[format.format]}
             </button>
           )}
+          {tiles && (
+            <span className="flex-shrink-0 rounded-md bg-brand-50 px-1.5 py-0.5 text-[11px] font-bold text-brand-800" title="Un fichier par écran">
+              {tiles.urls.length} morceaux
+            </span>
+          )}
           {albumLabel && <p className="min-w-0 truncate text-xs text-muted">{albumLabel}</p>}
         </div>
       </div>
     </div>
+  );
+}
+
+/** Traits de découpe sur l'aperçu : un média découpé se voit d'un coup d'œil. */
+function TileGrid({ cols, rows }: { cols: number; rows: number }) {
+  return (
+    <span className="pointer-events-none absolute inset-0">
+      {Array.from({ length: cols - 1 }, (_, i) => (
+        <span key={`c${i}`} className="absolute inset-y-0 w-px bg-white/70" style={{ left: `${((i + 1) * 100) / cols}%` }} />
+      ))}
+      {Array.from({ length: rows - 1 }, (_, i) => (
+        <span key={`r${i}`} className="absolute inset-x-0 h-px bg-white/70" style={{ top: `${((i + 1) * 100) / rows}%` }} />
+      ))}
+    </span>
   );
 }
 

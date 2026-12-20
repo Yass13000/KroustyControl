@@ -94,6 +94,8 @@ export interface VideoFile {
   created_at?: string;
   /** Format de mur : '1x1' | '1x2' | '1x3' | '1x4' | '2x2' (vide = déduit) */
   format?: string | null;
+  /** Morceaux par écran (migration 20261220_tiles.sql) : voir lib/tiles.ts */
+  tiles?: unknown;
 }
 
 export type GroupMode = 'global' | 'per-screen';
