@@ -74,6 +74,18 @@ export function bitrateFor(w: number, h: number, fps: number): number {
   return Math.round(Math.min(40e6, Math.max(4e6, b)));
 }
 
+/**
+ * Débit d'un morceau, plafonné d'après la vidéo d'origine : sa part de surface, avec de la marge
+ * pour le réencodage. Une vidéo légère donne des morceaux légers (moins à télécharger pour les TV).
+ */
+function tileBitrate(file: File, info: SourceInfo, tile: Tile, fps: number): number {
+  const target = bitrateFor(tile.crop.width, tile.crop.height, fps);
+  if (!info.duration || !file.size) return target;
+  const share = (tile.crop.width * tile.crop.height) / Math.max(1, info.width * info.height);
+  const fromSource = ((file.size * 8) / info.duration) * share * 2.5;
+  return Math.round(Math.min(target, Math.max(3e6, fromSource)));
+}
+
 export async function encodeTile(
   file: File,
   info: SourceInfo,
@@ -97,7 +109,7 @@ export async function encodeTile(
       codec: 'avc', // lu par toutes les TV
       frameRate: fps,
       keyFrameInterval: 2,
-      quality: new Quality({ bitrate: bitrateFor(tile.crop.width, tile.crop.height, fps) }),
+      quality: new Quality({ bitrate: tileBitrate(file, info, tile, fps) }),
       hardwareAcceleration: 'prefer-hardware',
       forceTranscode: true,
     },
@@ -136,7 +148,7 @@ export async function encodeAllTiles(
     const output = new Output({ format: new Mp4OutputFormat({ fastStart: 'in-memory' }), target: new BufferTarget() });
     const source = new VideoSampleSource({
       codec: 'avc', // lu par toutes les TV
-      bitrate: bitrateFor(tile.crop.width, tile.crop.height, fps),
+      bitrate: tileBitrate(file, info, tile, fps),
       keyFrameInterval: 2,
       hardwareAcceleration: 'prefer-hardware',
     });

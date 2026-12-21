@@ -7,7 +7,7 @@
 //   screens_config.tiles = { "url d'origine": "url du morceau de CET écran" }
 // La playlist (video_url) ne change jamais : programmations, calage et anciennes TV restent identiques.
 
-import { parsePlaylist, transformStorageUrl } from './media';
+import { parseFormat, parsePlaylist, transformStorageUrl } from './media';
 import { sbClient } from './supabase';
 import { uploadMedia, type StorageSpace } from './storage';
 
@@ -114,6 +114,67 @@ export async function cutAndUpload(
     signal.removeEventListener('abort', onAbort);
   }
   return { cols, rows, urls };
+}
+
+/* ------------------------------ Médias déjà envoyés ------------------------------ */
+
+interface GridScreen {
+  configuration_id: string | null;
+  total_cols: number;
+  total_rows: number;
+  video_url: string | null;
+}
+
+const mostCommon = (grids: string[]) => {
+  const count = new Map<string, number>();
+  grids.forEach(g => count.set(g, (count.get(g) || 0) + 1));
+  const best = [...count.entries()].sort((x, y) => y[1] - x[1])[0]?.[0];
+  if (!best) return null;
+  const [cols, rows] = best.split('x').map(Number);
+  return { cols, rows };
+};
+
+/**
+ * Grille dans laquelle découper un média : celle des écrans des murs qui le diffusent (un mur de
+ * 3 écrans est rangé dans une grille 2×2), sinon celle des murs de son format, sinon son format.
+ * Null : média d'un seul écran, rien à découper.
+ */
+export function gridForMedia(
+  url: string,
+  format: string | null | undefined,
+  screens: GridScreen[],
+  configurations: { id: string; format: string }[],
+): { cols: number; rows: number } | null {
+  const target = transformStorageUrl(url);
+  const walls = new Map<string, GridScreen[]>();
+  for (const s of screens) {
+    if (!s.configuration_id || (s.total_cols || 1) * (s.total_rows || 1) <= 1) continue;
+    walls.set(s.configuration_id, [...(walls.get(s.configuration_id) || []), s]);
+  }
+  const gridOf = (list: GridScreen[]) => `${list[0].total_cols}x${list[0].total_rows}`;
+  const used = [...walls.values()].filter(list => list.some(s => parsePlaylist(s.video_url).some(u => transformStorageUrl(u) === target)));
+  const fromUse = mostCommon(used.map(gridOf));
+  if (fromUse) return fromUse;
+  if (!format) return null;
+  const sameFormat = configurations.filter(c => c.format === format && walls.has(c.id)).map(c => gridOf(walls.get(c.id)!));
+  const fromFormat = mostCommon(sameFormat);
+  if (fromFormat) return fromFormat;
+  const f = parseFormat(format);
+  return f.cols * f.rows > 1 ? { cols: f.cols, rows: f.rows } : null;
+}
+
+/** Récupère le fichier d'un média déjà en ligne, pour le découper. */
+export async function downloadMedia(url: string, isImage: boolean, signal: AbortSignal): Promise<File> {
+  const res = await fetch(transformStorageUrl(url), { signal });
+  if (!res.ok) throw new Error(`Téléchargement impossible (${res.status})`);
+  const blob = await res.blob();
+  let name = 'media';
+  try {
+    name = decodeURIComponent(new URL(url).pathname.split('/').pop() || name);
+  } catch {
+    // adresse inhabituelle : nom par défaut
+  }
+  return new File([blob], name, { type: blob.type && blob.type !== 'application/octet-stream' ? blob.type : isImage ? 'image/jpeg' : 'video/mp4' });
 }
 
 /** Enregistre les morceaux d'un média. Faux si la base n'a pas encore la colonne (migration à passer). */

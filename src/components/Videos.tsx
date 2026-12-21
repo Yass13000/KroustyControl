@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useLayer } from '../lib/layers';
-import { AlertTriangle, Check, CheckCircle2, CloudUpload, Upload, FileText, HardDrive, Image as ImageIcon, ChevronLeft, ChevronRight, ClipboardCopy, Copy, Film, FolderOpen, FolderPlus, Gauge, Link2, Loader2, Pencil, MonitorPlay, Play, Plus, RefreshCw, Search, Trash2, Video, XCircle } from 'lucide-react';
+import { AlertTriangle, Check, Scissors, CheckCircle2, CloudUpload, Upload, FileText, HardDrive, Image as ImageIcon, ChevronLeft, ChevronRight, ClipboardCopy, Copy, Film, FolderOpen, FolderPlus, Gauge, Link2, Loader2, Pencil, MonitorPlay, Play, Plus, RefreshCw, Search, Trash2, Video, XCircle } from 'lucide-react';
 import { sbClient } from '../lib/supabase';
 import { errorMessage, must, useLibrary, useVideoAnalyses } from '../lib/data';
 import { IMAGE_SECONDS, fileExtension, googleDriveThumbnail, isGoogleDrive, isImageUrl, parseFormat, parsePlaylist, transformStorageUrl } from '../lib/media';
@@ -28,7 +28,7 @@ import {
 import { formatDuration } from '../lib/diagnostics';
 import { DropboxSetupError, connectUrl, connectWithCode, spaceUsage, type SetupState } from '../lib/dropbox';
 import { SPACE_LABEL, preferredSpace, setPreferredSpace, space2Ready, uploadMedia, type StorageSpace } from '../lib/storage';
-import { cutAndUpload, readTiles, saveVideoTiles } from '../lib/tiles';
+import { cutAndUpload, downloadMedia, gridForMedia, readTiles, saveVideoTiles } from '../lib/tiles';
 import { Button, EmptyState, Field, IconButton, Input, Modal, PageTitle, Segmented, Select, Spinner, cn, useFeedback } from './ui';
 
 interface VideosProps {
@@ -126,6 +126,20 @@ export default function Videos({ isSuperAdmin, startUpload = false, onPlayVideo,
   };
   const formatOf = (v: VideoFile) => resolveFormat(v, { usage: usageByFormat, analysis: analyses.results[v.url], albumName: albumOf(v.album_id)?.name });
   const matchFormat = (v: VideoFile) => formatFilter === 'all' || formatOf(v).format === formatFilter;
+
+  // « Tout découper » : médias de mur déjà envoyés, pas encore découpés dans la grille de leurs écrans.
+  const toCut = isSuperAdmin
+    ? library.videos.flatMap(v => {
+        if (!/^https?:/.test(v.url) || /\.pdf(\?|$)/i.test(v.url)) return [];
+        const grid = gridForMedia(v.url, formatOf(v).format, screens, configurations);
+        if (!grid) return [];
+        const done = readTiles(v.tiles);
+        if (done && done.cols === grid.cols && done.rows === grid.rows) return [];
+        return [{ video: v, grid }];
+      })
+    : [];
+  const [cutRun, setCutRun] = useState<{ index: number; total: number; name: string; step: string; progress: number } | null>(null);
+  const cutAbort = useRef<AbortController | null>(null);
   const formatChips = (list: VideoFile[]) => (
     <div className="no-scrollbar -mx-1 overflow-x-auto px-1">
       <Segmented
@@ -543,6 +557,55 @@ export default function Videos({ isSuperAdmin, startUpload = false, onPlayVideo,
     }
   };
 
+  /** Découpe tous les médias de mur déjà envoyés, l'un après l'autre (l'original ne change pas). */
+  const handleCutAll = async () => {
+    const list = toCut;
+    if (!list.length || cutRun) return;
+    const ok = await confirm({
+      title: `Découper ${list.length} média${list.length > 1 ? 's' : ''} ?`,
+      message: 'Un fichier par écran. Garder cette page ouverte jusqu’à la fin.',
+      confirmLabel: 'Découper',
+    });
+    if (!ok) return;
+    const controller = new AbortController();
+    cutAbort.current = controller;
+    const lock = await (navigator as Navigator & { wakeLock?: { request: (t: 'screen') => Promise<{ release: () => Promise<void> }> } })
+      .wakeLock?.request('screen').catch(() => null);
+    let done = 0;
+    const failed: string[] = [];
+    try {
+      for (const [i, { video, grid }] of list.entries()) {
+        if (controller.signal.aborted) break;
+        const base = { index: i + 1, total: list.length, name: video.name };
+        setCutRun({ ...base, step: 'Téléchargement', progress: 0 });
+        try {
+          const image = isImageUrl(video.url);
+          const file = await downloadMedia(video.url, image, controller.signal);
+          const tiles = await cutAndUpload(file, image, grid.cols, grid.rows, storage, (n, total, p) => {
+            setCutRun({ ...base, step: `Écran ${n}/${total}`, progress: p });
+          }, controller.signal);
+          if (await saveVideoTiles(video.id, tiles)) done++;
+          else failed.push(video.name);
+        } catch (err) {
+          if (controller.signal.aborted) break;
+          console.warn(`Découpage impossible (${video.name}) :`, err);
+          failed.push(video.name);
+        }
+      }
+    } finally {
+      void lock?.release().catch(() => {});
+      cutAbort.current = null;
+      setCutRun(null);
+    }
+    const stopped = controller.signal.aborted ? ' · arrêté' : '';
+    toast(
+      failed.length ? `${done} découpé${done > 1 ? 's' : ''} · ${failed.length} impossible${failed.length > 1 ? 's' : ''}${stopped}` : `${done} découpé${done > 1 ? 's' : ''}${stopped}`,
+      failed.length ? 'error' : undefined,
+    );
+    if (failed.length) console.warn('Non découpés :', failed);
+    await refresh();
+  };
+
   const handleAddVideoLink = async () => {
     if (!access.canManage(albumOf(addVideoAlbumId)) || !addVideoAlbumId) return;
     const name = newVideoName.trim() || autoName();
@@ -649,6 +712,11 @@ export default function Videos({ isSuperAdmin, startUpload = false, onPlayVideo,
             {(uploadAlbums.length > 0 || access.canCreate) && (
               <Button size="sm" icon={<Upload className="h-4 w-4" />} onClick={openUpload}>
                 Ajouter
+              </Button>
+            )}
+            {toCut.length > 0 && (
+              <Button size="sm" variant="secondary" icon={<Scissors className="h-4 w-4" />} onClick={handleCutAll} disabled={!!cutRun}>
+                Tout découper
               </Button>
             )}
             {access.canCreate && (
@@ -1324,6 +1392,30 @@ export default function Videos({ isSuperAdmin, startUpload = false, onPlayVideo,
             Valider
           </button>
         </form>
+      </Modal>
+
+      <Modal
+        open={!!cutRun}
+        onClose={() => cutAbort.current?.abort()}
+        title="Découpage"
+        subtitle={cutRun ? `${cutRun.index}/${cutRun.total}` : undefined}
+        footer={
+          <Button variant="secondary" className="w-full" onClick={() => cutAbort.current?.abort()}>
+            Arrêter
+          </Button>
+        }
+      >
+        {cutRun && (
+          <div className="space-y-3">
+            <p className="truncate font-semibold">{cutRun.name}</p>
+            <p className="text-sm text-muted tabular-nums">
+              {cutRun.step} · {Math.round(cutRun.progress * 100)} %
+            </p>
+            <div className="h-2 overflow-hidden rounded-full bg-sand" role="progressbar" aria-valuenow={Math.round(((cutRun.index - 1 + cutRun.progress) / cutRun.total) * 100)} aria-valuemin={0} aria-valuemax={100}>
+              <div className="h-full rounded-full bg-brand transition-all duration-300" style={{ width: `${Math.max(3, ((cutRun.index - 1 + cutRun.progress) / cutRun.total) * 100)}%` }} />
+            </div>
+          </div>
+        )}
       </Modal>
     </div>
   );
