@@ -1278,25 +1278,19 @@ export default function Videos({ isSuperAdmin, startUpload = false, onPlayVideo,
             ))}
           </Select>
 
-          {(() => {
-            const album = albumOf(addVideoAlbumId);
-            const slots = album ? slotsOf(album) : ['1x1'];
-            const options = uploadFormat && !slots.includes(uploadFormat) ? [...slots, uploadFormat] : slots;
-            return (
-              <div className="no-scrollbar -mx-1 overflow-x-auto px-1">
-                <Segmented
-                  size="sm"
-                  value={uploadFormat || options[0]}
-                  disabled={busy}
-                  onChange={f => {
-                    setUploadFormat(f);
-                    setFormatChosen(true);
-                  }}
-                  options={options.map(f => ({ value: f, label: FORMAT_SHORT[f] }))}
-                />
-              </div>
-            );
-          })()}
+          {/* Tous les formats, même sans mur de ce format : on peut préparer une vidéo avant le mur. */}
+          <div className="no-scrollbar -mx-1 overflow-x-auto px-1">
+            <Segmented
+              size="sm"
+              value={uploadFormat || '1x1'}
+              disabled={busy}
+              onChange={f => {
+                setUploadFormat(f);
+                setFormatChosen(true);
+              }}
+              options={FORMAT_CODES.map(f => ({ value: f, label: FORMAT_SHORT[f] }))}
+            />
+          </div>
 
           <Input id="video-name" value={newVideoName} onChange={e => setNewVideoName(e.target.value)} placeholder={autoName()} aria-label="Nom" disabled={busy} />
 
