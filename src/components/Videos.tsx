@@ -28,6 +28,7 @@ import {
 import { formatDuration } from '../lib/diagnostics';
 import { DropboxSetupError, connectUrl, connectWithCode, spaceUsage, type SetupState } from '../lib/dropbox';
 import { SPACE_LABEL, preferredSpace, setPreferredSpace, space2Ready, uploadMedia, type StorageSpace } from '../lib/storage';
+import { mediaInUse, removeMedia } from '../lib/removeMedia';
 import { cutAndUpload, downloadMedia, gridForMedia, readTiles, saveVideoTiles } from '../lib/tiles';
 import { Button, EmptyState, Field, IconButton, Input, Modal, PageTitle, Segmented, Select, Spinner, cn, useFeedback } from './ui';
 
@@ -301,27 +302,36 @@ export default function Videos({ isSuperAdmin, startUpload = false, onPlayVideo,
     }
   };
 
+  /** Encore diffusé ou programmé : supprimer le fichier donnerait un écran noir. */
+  const blockedByUse = async (list: VideoFile[]) => {
+    const { places } = await mediaInUse(list.map(v => v.url));
+    if (places.length === 0) return false;
+    toast(`Encore diffusé : ${places.length > 2 ? `${places.length} endroits` : places.join(', ')}. Changer la playlist d’abord`, 'error');
+    return true;
+  };
+
   const handleDeleteAlbum = async (album: Album) => {
-    if (!access.canManage(album)) return;
-    const count = videosOf(album.id).length;
-    const playing = videosOf(album.id).filter(v => (usage.get(v.url) || []).length > 0).length;
-    const ok = await confirm({
-      title: `Supprimer « ${album.name} » ?`,
-      message:
-        count > 0
-          ? `${count} média${count > 1 ? 's' : ''} retiré${count > 1 ? 's' : ''} de la médiathèque${playing ? ` · ${playing} encore diffusé${playing > 1 ? 's' : ''} (les écrans les gardent)` : ''}.`
-          : undefined,
-      confirmLabel: 'Supprimer',
-      danger: true,
-    });
-    if (!ok) return;
+    if (!access.canManage(album) || busy) return;
+    const media = library.videos.filter(v => v.album_id === album.id);
+    setBusy(true);
     try {
+      if (await blockedByUse(media)) return;
+      const ok = await confirm({
+        title: `Supprimer « ${album.name} » ?`,
+        message: media.length > 0 ? `${media.length} média${media.length > 1 ? 's' : ''} et leurs fichiers supprimés.` : undefined,
+        confirmLabel: 'Supprimer',
+        danger: true,
+      });
+      if (!ok) return;
+      for (const v of media) await removeMedia(v);
       must(await sbClient.from('albums').delete().eq('id', album.id));
       toast('Campagne supprimée');
       if (activeAlbumId === album.id) setActiveAlbumId(null);
-      await refresh();
     } catch (err) {
       toast(errorMessage(err), 'error');
+    } finally {
+      setBusy(false);
+      await refresh();
     }
   };
 
@@ -671,24 +681,25 @@ export default function Videos({ isSuperAdmin, startUpload = false, onPlayVideo,
   };
 
   const handleDeleteVideo = async (video: VideoFile) => {
-    if (!access.canManage(albumOf(video.album_id))) return;
-    const usedOn = usage.get(video.url) || [];
-    const ok = await confirm({
-      title: `Retirer « ${video.name} » ?`,
-      message: usedOn.length
-        ? `Encore diffusé sur ${usedOn.length > 2 ? `${usedOn.length} écrans` : usedOn.join(', ')} : ces écrans continuent de l’afficher jusqu’à ce que vous changiez leur playlist.`
-        : 'Il disparaît de la médiathèque.',
-      confirmLabel: 'Retirer',
-      danger: true,
-    });
-    if (!ok) return;
+    if (!access.canManage(albumOf(video.album_id)) || busy) return;
+    setBusy(true);
     try {
-      must(await sbClient.from('videos').delete().eq('id', video.id));
+      if (await blockedByUse([video])) return;
+      const ok = await confirm({
+        title: `Supprimer « ${video.name} » ?`,
+        message: 'Le fichier est supprimé aussi.',
+        confirmLabel: 'Supprimer',
+        danger: true,
+      });
+      if (!ok) return;
+      const result = await removeMedia(video);
       setEditId(null);
-      toast('Média retiré');
+      toast(result === 'kept' ? 'Média retiré · fichier externe ou partagé gardé' : 'Média et fichier supprimés');
       await refresh();
     } catch (err) {
       toast(errorMessage(err), 'error');
+    } finally {
+      setBusy(false);
     }
   };
 

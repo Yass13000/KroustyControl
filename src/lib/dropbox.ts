@@ -171,6 +171,41 @@ export async function uploadVideo(file: File, onProgress: (p: number) => void, s
   return transformStorageUrl(url);
 }
 
+/**
+ * Supprime le fichier derrière un lien de lecture.
+ * « gone » : déjà supprimé. « external » : pas dans le dossier de l'app (lien collé, autre stockage), on n'y touche pas.
+ */
+export async function deleteFile(url: string): Promise<'deleted' | 'gone' | 'external'> {
+  let link: URL;
+  try {
+    link = new URL(url);
+  } catch {
+    return 'external';
+  }
+  if (!/(^|\.)(dropbox|dropboxusercontent)\.com$/.test(link.hostname)) return 'external';
+  link.hostname = 'www.dropbox.com';
+  link.searchParams.delete('raw');
+
+  let path: string | undefined;
+  try {
+    path = (await rpc<{ path_lower?: string }>('sharing/get_shared_link_metadata', { url: link.toString() })).path_lower;
+  } catch (err) {
+    if (!(err as { data?: unknown }).data) throw err; // connexion ou accès : à réessayer
+    const reason = (err as Error).message;
+    if (reason.startsWith('shared_link_not_found')) return 'gone';
+    if (reason.startsWith('shared_link_access_denied') || reason.startsWith('unsupported_link_type')) return 'external';
+    throw err;
+  }
+  if (!path) return 'external';
+  try {
+    await rpc('files/delete_v2', { path });
+    return 'deleted';
+  } catch (err) {
+    if ((err as Error).message.startsWith('path_lookup/not_found')) return 'gone';
+    throw err;
+  }
+}
+
 /** Espace Dropbox utilisé / disponible (octets). */
 export async function spaceUsage(): Promise<{ used: number; allocated: number }> {
   const r = await rpc<{ used: number; allocation: { allocated?: number } }>('users/get_space_usage', null);

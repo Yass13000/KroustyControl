@@ -169,15 +169,48 @@ export default function Broadcast({
   const targetConfigIds = Object.keys(selectedConfigs).filter(id => selectedConfigs[id]);
   const selectedCount = targetConfigIds.length;
 
-  const allSelected = filteredConfigs.length > 0 && filteredConfigs.every(c => selectedConfigs[c.id]);
+  // Un seul format à la fois : le premier mur coché le fixe, les autres formats sont bloqués.
+  const selectedFormat = configurations.find(c => c.id === targetConfigIds[0])?.format;
+  const sameFormatConfigs = filteredConfigs.filter(c => c.format === (selectedFormat || filteredConfigs[0].format));
+  const canSelectAll = !!selectedFormat || sameFormatConfigs.length === filteredConfigs.length;
 
-  const selectAllFiltered = () => {
-    const next: Record<string, boolean> = {};
-    filteredConfigs.forEach(c => (next[c.id] = true));
-    setSelectedConfigs(next);
+  const allSelected = sameFormatConfigs.length > 0 && sameFormatConfigs.every(c => selectedConfigs[c.id]);
+
+  const wallName = (c: Configuration) => [groupById.get(c.group_id)?.name, c.name].filter(Boolean).join(' · ');
+
+  const selectAllFiltered = async () => {
+    const added = sameFormatConfigs.filter(c => !selectedConfigs[c.id]);
+    if (selectedCount + added.length > 1) {
+      const ok = await confirm({
+        title: `Cocher ${selectedCount + added.length} murs ?`,
+        message: 'Ils recevront tous les mêmes réglages.',
+        confirmLabel: 'Cocher',
+      });
+      if (!ok) return;
+    }
+    setSelectedConfigs(prev => ({ ...prev, ...Object.fromEntries(added.map(c => [c.id, true])) }));
   };
 
-  const toggleConfig = (id: string) => setSelectedConfigs(prev => ({ ...prev, [id]: !prev[id] }));
+  const toggleConfig = async (config: Configuration) => {
+    if (selectedConfigs[config.id]) {
+      // Clé retirée (et non mise à faux) : un mur recoché repasse en dernier, le premier coché reste la référence.
+      setSelectedConfigs(prev => Object.fromEntries(Object.entries(prev).filter(([id]) => id !== config.id)));
+      return;
+    }
+    if (selectedFormat && config.format !== selectedFormat) {
+      toast(`Format différent : ${FORMAT_SHORT[selectedFormat] || selectedFormat} seulement`, 'error');
+      return;
+    }
+    if (selectedCount > 0) {
+      const ok = await confirm({
+        title: `Ajouter « ${wallName(config)} » ?`,
+        message: `${selectedCount + 1} murs recevront les mêmes réglages.`,
+        confirmLabel: 'Ajouter',
+      });
+      if (!ok) return;
+    }
+    setSelectedConfigs(prev => ({ ...prev, [config.id]: true }));
+  };
 
   /* ------------------------------ Saisies ------------------------------ */
 
@@ -374,6 +407,16 @@ export default function Broadcast({
         });
         if (!ok) return;
       }
+    }
+    // Plusieurs murs : dernier rappel de ce qui change, et où.
+    if (selectedCount > 1) {
+      const names = targetConfigIds.map(id => configurations.find(c => c.id === id)).filter((c): c is Configuration => !!c).map(wallName);
+      const ok = await confirm({
+        title: `Valider sur ${selectedCount} murs ?`,
+        message: `${pendingChanges.join(', ')} : ${names.join(', ')}`,
+        confirmLabel: 'Valider',
+      });
+      if (!ok) return;
     }
     setIsSaving(true);
     try {
@@ -851,7 +894,7 @@ export default function Broadcast({
                       options={[{ value: '', label: 'Tous' }, ...FORMATS.map(f => ({ value: f.value as string, label: f.value }))]}
                     />
                   </div>
-                  {filteredConfigs.length > 0 && (
+                  {filteredConfigs.length > 0 && canSelectAll && (
                     <Button size="sm" variant="ghost" onClick={allSelected ? () => setSelectedConfigs({}) : selectAllFiltered}>
                       {allSelected ? 'Tout décocher' : 'Tout cocher'}
                     </Button>
@@ -867,6 +910,7 @@ export default function Broadcast({
                   <div className="grid grid-cols-1 gap-2 sm:max-h-[45vh] sm:grid-cols-2 sm:overflow-y-auto sm:pr-1 md:grid-cols-3">
                     {filteredConfigs.map(config => {
                       const checked = !!selectedConfigs[config.id];
+                      const blocked = !checked && !!selectedFormat && config.format !== selectedFormat;
                       const inConfig = screens.filter(s => s.configuration_id === config.id);
                       const online = inConfig.filter(s => isOnline(s.last_ping, now)).length;
                       return (
@@ -875,10 +919,11 @@ export default function Broadcast({
                           type="button"
                           role="checkbox"
                           aria-checked={checked}
-                          onClick={() => toggleConfig(config.id)}
+                          aria-disabled={blocked}
+                          onClick={() => toggleConfig(config)}
                           className={cn(
                             'flex items-center gap-3 rounded-2xl border p-3 text-left transition-all active:scale-[0.98]',
-                            checked ? 'border-brand bg-brand-50 ring-2 ring-brand/15' : 'border-line bg-white hover:border-brand/40',
+                            checked ? 'border-brand bg-brand-50 ring-2 ring-brand/15' : blocked ? 'cursor-not-allowed border-line bg-white opacity-40' : 'border-line bg-white hover:border-brand/40',
                           )}
                         >
                           <span
